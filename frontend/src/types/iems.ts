@@ -349,6 +349,7 @@ export interface RequestMetaPayload {
     canManageSettings: boolean;
     decisionRoles: string[];
     supervisorAllowedTypes?: RequestTypeKey[];
+    enabledRequestTypes?: RequestTypeKey[];
     supervisorShifts?: string[];
     hrCompanies?: string[];
     requireDecisionReason: boolean;
@@ -361,6 +362,45 @@ export interface RequestMetaPayload {
     maxAttachmentSizeMb: number;
     canExport?: boolean;
   };
+}
+
+export interface MissingRequestRow {
+  id: number;
+  employee_id: number;
+  employee_name: string;
+  shift?: string | null;
+  entry_date: string;
+  stage: string;
+  quantity: number;
+  reason_type: 'missing' | 'incomplete' | 'wrong' | string;
+  notes?: string | null;
+  status: RequestStatus;
+  old_value?: number | null;
+  new_value?: number | null;
+  current_value?: number | null;
+  reviewed_by_name?: string | null;
+  reviewed_at?: string | null;
+  reject_reason?: string | null;
+  created_at: string;
+}
+
+export interface EmployeeRequestRow {
+  id: number;
+  employee_id: number;
+  employee_name: string;
+  shift?: string | null;
+  kind: 'leave' | 'advance';
+  leave_type?: 'annual' | 'casual' | 'sick' | 'unpaid' | string | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  days?: number | null;
+  amount?: number | null;
+  notes?: string | null;
+  status: RequestStatus;
+  reviewed_by_name?: string | null;
+  reviewed_at?: string | null;
+  reject_reason?: string | null;
+  created_at: string;
 }
 
 export interface NotificationItem {
@@ -399,6 +439,15 @@ export interface AuditLogRow {
   details?: Record<string, unknown>;
   ip?: string | null;
   created_at: string;
+}
+
+export interface ReportStageTotal {
+  stage: string;
+  total: number;
+  employee_count: number;
+  top_employee_id?: number | null;
+  top_employee_name?: string | null;
+  top_value?: number;
 }
 
 export interface ReportShiftTotal {
@@ -566,3 +615,56 @@ export interface DatabaseInventoryPayload {
     notifications: number;
   };
 }
+
+export interface CelebrationTop5Rank {
+  stage: string;
+  rank: number;
+  achieved: number;
+}
+
+export interface CelebrationPayload {
+  eligible: boolean;
+  celebrationKey?: string;
+  isTop5?: boolean;
+  isAdminSelected?: boolean;
+  primaryRank?: number | null;
+  top5Ranks?: CelebrationTop5Rank[];
+  customHonor?: {
+    customRank: number | null;
+    stageLabel: string;
+    message: string;
+  } | null;
+  defaultThankYou?: string;
+  cycleRange?: {
+    from: string | null;
+    to: string | null;
+  };
+  employee?: {
+    id: number;
+    name: string;
+    company?: string | null;
+    shift?: string | null;
+    department?: string | null;
+  };
+}
+
+export interface HonoredEmployeeEntry {
+  employeeId: number;
+  customRank: number | null;
+  stageLabel: string;
+  message: string;
+  updatedAt?: string;
+  name?: string;
+  company?: string | null;
+  shift?: string | null;
+  department?: string | null;
+  status?: string | null;
+}
+
+export interface CelebrationConfig {
+  enabled: boolean;
+  enableForTop5: boolean;
+  defaultMessage: string;
+  entries: HonoredEmployeeEntry[];
+}
+
