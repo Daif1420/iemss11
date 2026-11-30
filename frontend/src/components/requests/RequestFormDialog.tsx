@@ -223,12 +223,16 @@ export function RequestFormDialog({
 
   const [formData, setFormData] = useState<Record<string, unknown>>({});
   const [attachments, setAttachments] = useState<AttachmentDraft[]>([]);
+  const [conditionsAccepted, setConditionsAccepted] = useState(false);
+  const [conditionsHighlightError, setConditionsHighlightError] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   // Strict per-type reset so only authentic fields for the active request exist
   useEffect(() => {
     if (!requestType || !profile) return;
     setAttachments([]);
+    setConditionsAccepted(false);
+    setConditionsHighlightError(false);
     setFormData(buildInitialFormData(requestType, profile, stages));
   }, [requestType, profile, stages]);
 
@@ -340,9 +344,13 @@ export function RequestFormDialog({
       );
       return;
     }
-    if (requestType === 'marriage_grant' && formData.termsAccepted !== true) {
-      toast.error('يجب قراءة الشروط والموافقة عليها أولاً.');
+    if (!conditionsAccepted) {
+      setConditionsHighlightError(true);
+      toast.error('يجب قراءة شروط وضوابط الطلب والموافقة عليها أولاً قبل إرسال الطلب.');
       return;
+    }
+    if (requestType === 'marriage_grant' && formData.termsAccepted !== true) {
+      setField('termsAccepted', true);
     }
     if (requestType === 'medical_services') {
       if (!String(formData.labName || '').trim()) {
@@ -387,6 +395,9 @@ export function RequestFormDialog({
         payloadData[k] = val;
       }
     }
+    if (requestType === 'marriage_grant') {
+      payloadData.termsAccepted = true;
+    }
 
     setSubmitting(true);
     try {
@@ -404,6 +415,7 @@ export function RequestFormDialog({
         method: 'POST',
         body: JSON.stringify({
           requestType,
+          conditionsAccepted: true,
           formData: payloadData,
           attachments,
         }),
@@ -540,6 +552,69 @@ export function RequestFormDialog({
           </div>
         )}
 
+        {/* Pre-Request Terms & Mandatory Acceptance (shown BEFORE filling out the request) */}
+        <div
+          className={cn(
+            'rounded-xl border p-3.5 space-y-2.5 text-xs transition-colors',
+            conditionsHighlightError && !conditionsAccepted
+              ? 'border-destructive bg-destructive/5'
+              : conditionsAccepted
+                ? 'border-emerald-500/40 bg-emerald-500/5'
+                : 'border-primary/25 bg-muted/35'
+          )}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-extrabold text-foreground">
+              <Info className="h-4 w-4 text-primary shrink-0" />
+              <span>شروط وضوابط تقديم الطلب (اقرأ ووافق قبل البدء)</span>
+            </div>
+            <span
+              className={cn(
+                'text-[11px] font-bold shrink-0',
+                conditionsAccepted
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : conditionsHighlightError
+                    ? 'text-destructive'
+                    : 'text-amber-600 dark:text-amber-400'
+              )}
+            >
+              {conditionsAccepted ? 'تمت الموافقة' : 'مطلوب للمتابعة'}
+            </span>
+          </div>
+
+          <ul className="list-disc pr-5 space-y-1 text-[11px] text-muted-foreground leading-relaxed">
+            {(catalog.conditions.length > 0
+              ? catalog.conditions
+              : ['يلتزم الموظف بدقة وصحة جميع البيانات والمستندات المدخلة عند تقديم الطلب.']
+            ).map((c, idx) => (
+              <li key={idx}>{c}</li>
+            ))}
+          </ul>
+
+          <label className="flex items-start gap-2.5 pt-2.5 border-t border-border/70 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={conditionsAccepted}
+              aria-invalid={conditionsHighlightError && !conditionsAccepted}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setConditionsAccepted(checked);
+                if (checked) setConditionsHighlightError(false);
+                if (requestType === 'marriage_grant') {
+                  setField('termsAccepted', checked);
+                }
+              }}
+              className="mt-0.5 h-4 w-4 accent-primary shrink-0 cursor-pointer"
+            />
+            <span className="text-[11px] font-bold text-foreground leading-relaxed">
+              {requestType === 'marriage_grant'
+                ? 'قرأت الشروط وموافق عليها وفي حالة وجود خطأ في البيانات المقدمة يتم استبعادي من المنحة نهائياً'
+                : 'أقر بأنني قرأت جميع الشروط والضوابط المذكورة أعلاه وأوافق عليها، وأتعهد بصحة البيانات المدخلة'}{' '}
+              <span className="text-destructive">*</span>
+            </span>
+          </label>
+        </div>
+
         {safeExternalUrl ? (
           <div className="space-y-4 py-2">
             <div className="rounded-xl border border-primary/30 bg-primary/5 p-4 space-y-2.5 text-xs">
@@ -551,15 +626,29 @@ export function RequestFormDialog({
                 المعتمد من الإدارة. اضغط على الزر أدناه للانتقال إلى النموذج وتعبئة البيانات.
               </p>
               <div className="pt-1 flex flex-wrap items-center gap-2">
-                <a
-                  href={safeExternalUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-xs font-bold text-primary-foreground hover:bg-primary/90 transition-colors"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  <span>فتح نموذج {catalog.arabicTitle}</span>
-                </a>
+                {conditionsAccepted ? (
+                  <a
+                    href={safeExternalUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-xs font-bold text-primary-foreground hover:bg-primary/90 transition-colors"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>فتح نموذج {catalog.arabicTitle}</span>
+                  </a>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => {
+                      setConditionsHighlightError(true);
+                      toast.error('يرجى الموافقة على الشروط والأحكام أعلاه أولاً لفتح النموذج.');
+                    }}
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>فتح نموذج {catalog.arabicTitle}</span>
+                  </Button>
+                )}
                 <Button type="button" variant="outline" size="sm" onClick={onClose}>
                   إغلاق
                 </Button>
@@ -1493,35 +1582,6 @@ export function RequestFormDialog({
                   />
                 </div>
               </div>
-            </div>
-          )}
-
-          {catalog.conditions.length > 0 && (
-            <div className="rounded-lg border border-border bg-muted/35 p-3 space-y-2 text-xs">
-              <div className="flex items-center gap-1.5 font-bold text-foreground">
-                <Info className="h-3.5 w-3.5 text-primary" />
-                <span>شروط وضوابط التقديم</span>
-              </div>
-              <ul className="list-disc pr-5 space-y-0.5 text-[11px] text-muted-foreground">
-                {catalog.conditions.map((c, idx) => (
-                  <li key={idx}>{c}</li>
-                ))}
-              </ul>
-              {requestType === 'marriage_grant' && (
-                <label className="flex items-start gap-2.5 pt-2 border-t border-border/70 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={formData.termsAccepted === true}
-                    onChange={(e) => setField('termsAccepted', e.target.checked)}
-                    className="mt-0.5 h-4 w-4 accent-primary shrink-0"
-                    required
-                  />
-                  <span className="text-[11px] font-bold text-foreground leading-relaxed">
-                    قرأت الشروط وموافق عليها وفي حالة وجود خطأ في البيانات المقدمة يتم استبعادي من
-                    المنحة نهائياً <span className="text-destructive">*</span>
-                  </span>
-                </label>
-              )}
             </div>
           )}
 

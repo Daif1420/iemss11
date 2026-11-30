@@ -266,7 +266,13 @@ export function RequestsPage() {
   }, [meta?.profile?.company]);
 
   const availableCatalog = useMemo(() => {
+    const enabledSet = Array.isArray(meta?.permissions.enabledRequestTypes)
+      ? new Set<RequestTypeKey>(meta.permissions.enabledRequestTypes)
+      : null;
     return REQUEST_CATALOG.filter((entry) => {
+      if (enabledSet && !enabledSet.has(entry.key)) {
+        return false;
+      }
       if (
         (entry.key === 'smart_business_request' || entry.key === 'medical_services') &&
         isEmployee &&
@@ -276,7 +282,7 @@ export function RequestsPage() {
       }
       return true;
     });
-  }, [isEmployee, isSmartUser]);
+  }, [isEmployee, isSmartUser, meta?.permissions.enabledRequestTypes]);
 
   const categoryCounts = useMemo(() => {
     const counts: Record<string, number> = { all: availableCatalog.length };
@@ -285,6 +291,12 @@ export function RequestsPage() {
     }
     return counts;
   }, [availableCatalog]);
+
+  useEffect(() => {
+    if (selectedCategory !== 'all' && (categoryCounts[selectedCategory] || 0) === 0) {
+      setSelectedCategory('all');
+    }
+  }, [selectedCategory, categoryCounts]);
 
   const filteredServices = useMemo(() => {
     const q = catalogSearch.trim().toLowerCase();
@@ -860,7 +872,9 @@ export function RequestsPage() {
             <div className="lg:col-span-8 xl:col-span-9">
               {filteredServices.length === 0 ? (
                 <div className="rounded-xl border border-border bg-card py-16 text-center text-xs text-muted-foreground">
-                  لا توجد خدمات مطابقة لبحثك.
+                  {availableCatalog.length === 0
+                    ? 'لا توجد أنواع طلبات مفعّلة حالياً من إعدادات النظام.'
+                    : 'لا توجد خدمات مطابقة لبحثك.'}
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

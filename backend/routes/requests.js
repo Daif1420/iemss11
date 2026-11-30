@@ -349,10 +349,14 @@ async function getModuleConfig() {
   const supervisorAllowedTypes = Array.isArray(saved.supervisorAllowedTypes)
     ? [...new Set(saved.supervisorAllowedTypes.filter((t) => VALID_REQUEST_TYPES.includes(t)))]
     : [...VALID_REQUEST_TYPES];
+  const enabledRequestTypes = Array.isArray(saved.enabledRequestTypes)
+    ? [...new Set(saved.enabledRequestTypes.filter((t) => VALID_REQUEST_TYPES.includes(t)))]
+    : [...VALID_REQUEST_TYPES];
   return {
     decisionRoles,
     allowSupervisorDecision: allowSup,
     supervisorAllowedTypes,
+    enabledRequestTypes,
     requireDecisionReason: Boolean(saved.requireDecisionReason),
     allowEmployeeCancellation:
       saved.allowEmployeeCancellation === undefined ? true : Boolean(saved.allowEmployeeCancellation),
@@ -700,6 +704,7 @@ router.get('/meta', requireAuth, async (req, res) => {
       canManageSettings: canManageRequestSettings,
       decisionRoles: config.decisionRoles,
       supervisorAllowedTypes: config.supervisorAllowedTypes,
+      enabledRequestTypes: config.enabledRequestTypes,
       supervisorShifts: getSupervisorShifts(req) || [],
       hrCompanies: getHrCompanies(req) || [],
       requireDecisionReason: config.requireDecisionReason,
@@ -837,6 +842,7 @@ router.put('/settings', requireAuth, requireAdmin, async (req, res) => {
     fallbackStages,
     allowSupervisorDecision,
     supervisorAllowedTypes,
+    enabledRequestTypes,
     requireDecisionReason,
     allowEmployeeCancellation,
     allowReopenDecision,
@@ -871,10 +877,15 @@ router.put('/settings', requireAuth, requireAdmin, async (req, res) => {
     ? [...new Set(supervisorAllowedTypes.filter((t) => VALID_REQUEST_TYPES.includes(t)))]
     : curCfg.supervisorAllowedTypes;
 
+  const cleanedEnabledTypes = Array.isArray(enabledRequestTypes)
+    ? [...new Set(enabledRequestTypes.filter((t) => VALID_REQUEST_TYPES.includes(t)))]
+    : curCfg.enabledRequestTypes;
+
   const nextCfg = {
     allowSupervisorDecision:
       allowSupervisorDecision === undefined ? curCfg.allowSupervisorDecision : Boolean(allowSupervisorDecision),
     supervisorAllowedTypes: cleanedSupTypes,
+    enabledRequestTypes: cleanedEnabledTypes,
     requireDecisionReason:
       requireDecisionReason === undefined ? curCfg.requireDecisionReason : Boolean(requireDecisionReason),
     allowEmployeeCancellation:
@@ -931,6 +942,11 @@ router.post('/', requireAuth, async (req, res) => {
   }
 
   const config = await getModuleConfig();
+  if (!config.enabledRequestTypes.includes(requestType)) {
+    return res.status(403).json({
+      error: 'عذراً، هذا النوع من الطلبات غير متاح للتقديم حالياً من إعدادات النظام.',
+    });
+  }
   const maxAttBytes = (config.maxAttachmentSizeMb || 5) * 1024 * 1024 || MAX_ATTACHMENT_BYTES;
 
   if (config.preventDuplicatePending) {
@@ -949,6 +965,20 @@ router.post('/', requireAuth, async (req, res) => {
 
   const formData = req.body?.formData && typeof req.body.formData === 'object' ? { ...req.body.formData } : {};
   const rawAttachments = Array.isArray(req.body?.attachments) ? req.body.attachments : [];
+
+  // Mandatory server-side confirmation that the employee read and accepted request conditions
+  const bodyConditionsAccepted =
+    req.body?.conditionsAccepted === true ||
+    req.body?.conditionsAccepted === 'true' ||
+    formData.termsAccepted === true ||
+    formData.termsAccepted === 'true' ||
+    formData.termsAccepted === 'موافق' ||
+    formData.termsAccepted === 'قرأت الشروط وموافق عليها';
+  if (!bodyConditionsAccepted) {
+    return res.status(400).json({
+      error: 'يجب قراءة شروط وضوابط الطلب والموافقة عليها أولاً قبل الإرسال.',
+    });
+  }
 
   // Enforce Smart Business restriction strictly from IEMS company profile
   if (

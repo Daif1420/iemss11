@@ -13,6 +13,7 @@ import {
   RotateCcw,
   Search,
   Trash2,
+  Trophy,
   UserRoundCheck,
   UserRoundMinus,
   UserRoundPlus,
@@ -30,6 +31,7 @@ import {
 } from '@/lib/format';
 import { exportDepartedExcel, exportDepartedPdf } from '@/lib/export';
 import type {
+  CelebrationConfig,
   EmployeeRecord,
   EmployeeStatus,
   PublicSystemConfigPayload,
@@ -37,6 +39,7 @@ import type {
 } from '@/types/iems';
 import { cn } from '@/lib/utils';
 import { AppShell } from '@/components/layout/AppShell';
+import { CelebrationManagerDialog } from '@/components/shared/CelebrationManagerDialog';
 import { ExportActionButton } from '@/components/shared/ExportButtons';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -182,6 +185,24 @@ export function EmployeesPage({ mode }: { mode: EmployeesPageMode }) {
   ]);
   const [configuredShifts, setConfiguredShifts] = useState<string[]>(['A', 'B', 'C', 'D', 'Other']);
   const [configuredDepartments, setConfiguredDepartments] = useState<string[]>([]);
+  const [celebrationOpen, setCelebrationOpen] = useState(false);
+  const [honoredIds, setHonoredIds] = useState<number[]>([]);
+
+  useEffect(() => {
+    if (!isAdminUp) return;
+    let active = true;
+    api<{ ok: boolean; config: CelebrationConfig }>('/api/admin/celebrations')
+      .then((res) => {
+        if (!active) return;
+        setHonoredIds((res.config?.entries || []).map((e) => Number(e.employeeId)));
+      })
+      .catch(() => {
+        // ignore if unavailable
+      });
+    return () => {
+      active = false;
+    };
+  }, [isAdminUp]);
 
   useEffect(() => {
     let active = true;
@@ -798,6 +819,21 @@ export function EmployeesPage({ mode }: { mode: EmployeesPageMode }) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {isAdminUp && mode !== 'left' && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setCelebrationOpen(true)}
+                className="gap-1.5 border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/10"
+              >
+                <Trophy className="h-4 w-4 text-amber-500" />
+                <span>المكرمون والتهنئة</span>
+                {honoredIds.length > 0 && (
+                  <span className="tabular-nums font-bold text-[11px]">({honoredIds.length})</span>
+                )}
+              </Button>
+            )}
             {isAdminOrHr && mode !== 'left' && (
               <Button type="button" size="sm" onClick={openAddDialog} className="gap-1.5">
                 <UserRoundPlus className="h-4 w-4" />
@@ -1247,6 +1283,17 @@ export function EmployeesPage({ mode }: { mode: EmployeesPageMode }) {
                                     <Award className="h-3 w-3" />
                                     <span>Top 5</span>
                                   </Badge>
+                                )}
+                                {isAdminUp && honoredIds.includes(emp.id) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setCelebrationOpen(true)}
+                                    className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 cursor-pointer hover:bg-amber-500/25"
+                                    title="موظف مختار لشاشة التهنئة عند الدخول"
+                                  >
+                                    <Trophy className="h-2.5 w-2.5" />
+                                    <span>مكرّم</span>
+                                  </button>
                                 )}
                                 {isProtected && (
                                   <Badge
@@ -1917,6 +1964,12 @@ export function EmployeesPage({ mode }: { mode: EmployeesPageMode }) {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      <CelebrationManagerDialog
+        open={celebrationOpen}
+        onOpenChange={setCelebrationOpen}
+        stages={configuredDepartments}
+        onSaved={setHonoredIds}
+      />
     </AppShell>
   );
 }

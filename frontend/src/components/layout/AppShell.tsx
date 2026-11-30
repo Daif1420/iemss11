@@ -1,28 +1,37 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
+  AlertTriangle,
   Bell,
   BellOff,
   BellRing,
   CheckCheck,
   ChevronDown,
   ChevronUp,
+  Clock,
   FileBarChart2,
   FileSpreadsheet,
   FileText,
   Home,
   KeyRound,
   LogOut,
+  Megaphone,
   Menu,
   Moon,
   Palette,
   PenSquare,
+  RefreshCw,
   ScrollText,
+  Send,
   Settings,
+  ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Sun,
+  Trophy,
   User,
   UserCheck,
+  UserCog,
   UserMinus,
   UserPlus,
   Users,
@@ -40,6 +49,10 @@ import { api, ApiError } from '@/lib/api';
 import { ROLE_LABELS, fmtDateTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { NotificationItem } from '@/types/iems';
+import {
+  BroadcastNotificationDialog,
+  type BroadcastPrefill,
+} from '@/components/shared/BroadcastNotificationDialog';
 import { IemsLogo } from '@/components/shared/IemsLogo';
 import { PWAInstallButton } from '@/components/shared/PWAInstallButton';
 import { SeasonalScreenOverlay, SeasonalTopAccent } from '@/components/shared/SeasonalDecor';
@@ -69,15 +82,110 @@ const EMPLOYEE_SUB_ROUTES = [
   { to: '/employees-new.html', label: 'الجدد', icon: UserPlus },
 ];
 
+function getNotificationVisual(type?: string) {
+  const t = String(type || '').toLowerCase();
+  if (t === 'achievement') {
+    return {
+      icon: Trophy,
+      boxClass: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
+    };
+  }
+  if (t === 'warning' || t === 'attendance_alert' || t === 'alert') {
+    return {
+      icon: AlertTriangle,
+      boxClass: 'bg-destructive/15 text-destructive',
+    };
+  }
+  if (t === 'security' || t === 'role_changed') {
+    return {
+      icon: ShieldCheck,
+      boxClass: 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400',
+    };
+  }
+  if (t === 'data_update' || t === 'supervisor_target' || t === 'system_import') {
+    return {
+      icon: RefreshCw,
+      boxClass: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+    };
+  }
+  if (t === 'reminder') {
+    return {
+      icon: Clock,
+      boxClass: 'bg-sky-500/15 text-sky-600 dark:text-sky-400',
+    };
+  }
+  if (t === 'announcement') {
+    return {
+      icon: Megaphone,
+      boxClass: 'bg-primary/15 text-primary',
+    };
+  }
+  if (t === 'employee_status' || t === 'account_update') {
+    return {
+      icon: UserCog,
+      boxClass: 'bg-violet-500/15 text-violet-600 dark:text-violet-400',
+    };
+  }
+  if (t.startsWith('employee_request')) {
+    return {
+      icon: FileText,
+      boxClass: 'bg-blue-500/15 text-blue-600 dark:text-blue-400',
+    };
+  }
+  return {
+    icon: Sparkles,
+    boxClass: 'bg-primary/10 text-primary',
+  };
+}
+
+function getBroadcastPopupMeta(type?: string, rawBody?: string | null) {
+  const t = String(type || '').toLowerCase();
+  let label = 'إعلان إداري';
+  let topBarClass = 'bg-gradient-to-l from-primary via-sky-500 to-teal-500';
+  let iconWrap = 'bg-primary/10 text-primary ring-1 ring-primary/20';
+  let labelClass = 'text-primary';
+
+  if (t === 'alert') {
+    label = 'تنبيه هام';
+    topBarClass = 'bg-gradient-to-l from-amber-500 via-orange-500 to-amber-400';
+    iconWrap = 'bg-amber-500/12 text-amber-600 dark:text-amber-400 ring-1 ring-amber-500/25';
+    labelClass = 'text-amber-600 dark:text-amber-400';
+  } else if (t === 'reminder') {
+    label = 'تذكير موعد';
+    topBarClass = 'bg-gradient-to-l from-sky-500 via-blue-500 to-cyan-500';
+    iconWrap = 'bg-sky-500/12 text-sky-600 dark:text-sky-400 ring-1 ring-sky-500/25';
+    labelClass = 'text-sky-600 dark:text-sky-400';
+  } else if (t === 'achievement') {
+    label = 'شكر وتقدير';
+    topBarClass = 'bg-gradient-to-l from-emerald-500 via-teal-500 to-emerald-400';
+    iconWrap = 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 ring-1 ring-emerald-500/25';
+    labelClass = 'text-emerald-600 dark:text-emerald-400';
+  }
+
+  let bodyText = String(rawBody || '').trim();
+  let senderName: string | null = null;
+  const suffixMatch = bodyText.match(/^(.*?)\s*—\s*\(([^)]+)\)\s*$/s);
+  if (suffixMatch) {
+    bodyText = suffixMatch[1].trim();
+    senderName = suffixMatch[2].trim();
+  } else {
+    const onlySenderMatch = bodyText.match(/^مرسل من:\s*(.+)$/s);
+    if (onlySenderMatch) {
+      senderName = onlySenderMatch[1].trim();
+      bodyText = '';
+    }
+  }
+
+  return { label, topBarClass, iconWrap, labelClass, bodyText, senderName };
+}
+
 interface AppShellProps {
   children: ReactNode;
-  beforeContent?: ReactNode;
   maxWidthClass?: string;
 }
 
 export function AppShell({
   children,
-  beforeContent,
   maxWidthClass = 'max-w-[1400px]',
 }: AppShellProps) {
   const {
@@ -95,8 +203,11 @@ export function AppShell({
   const navigate = useNavigate();
 
   const [notifOpen, setNotifOpen] = useState(false);
+  const [broadcastOpen, setBroadcastOpen] = useState(false);
+  const [broadcastPrefill, setBroadcastPrefill] = useState<BroadcastPrefill | null>(null);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [popupMessages, setPopupMessages] = useState<NotificationItem[]>([]);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [pushBannerDismissed, setPushBannerDismissed] = useState<boolean>(() => {
     try {
@@ -148,6 +259,28 @@ export function AppShell({
     currentPath === '/themes.html' ||
     currentPath === '/settings.html';
 
+  const readDismissedPopupIds = useCallback((userId: number): Set<number> => {
+    try {
+      const raw = localStorage.getItem(`iems_dismissed_broadcast_notifs_${userId}`);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return new Set(Array.isArray(parsed) ? parsed.map(Number).filter(Number.isInteger) : []);
+    } catch {
+      return new Set();
+    }
+  }, []);
+
+  const saveDismissedPopupIds = useCallback(
+    (userId: number, idsToAdd: number[]) => {
+      try {
+        const merged = [...new Set([...readDismissedPopupIds(userId), ...idsToAdd])].slice(-120);
+        localStorage.setItem(`iems_dismissed_broadcast_notifs_${userId}`, JSON.stringify(merged));
+      } catch {
+        // ignore storage errors
+      }
+    },
+    [readDismissedPopupIds]
+  );
+
   const loadNotifications = useCallback(async () => {
     if (!user) return;
     try {
@@ -155,12 +288,29 @@ export function AppShell({
       const items = res.items || [];
       const unread = Number(res.unread || 0);
 
+      const dismissedSet = readDismissedPopupIds(user.id);
+      const BROADCAST_POPUP_TYPES = new Set(['announcement', 'alert', 'reminder', 'achievement']);
+      const unreadBroadcasts = items.filter(
+        (n) =>
+          !n.is_read &&
+          BROADCAST_POPUP_TYPES.has(String(n.type || '').toLowerCase()) &&
+          n.title !== 'تهنئة وتكريم خاص من الإدارة' &&
+          !dismissedSet.has(n.id)
+      );
+
+      if (unreadBroadcasts.length > 0) {
+        setPopupMessages(unreadBroadcasts);
+      } else {
+        setPopupMessages([]);
+      }
+
       if (initialNotifLoadedRef.current) {
         const freshUnread = items.filter(
           (n) => !n.is_read && !seenNotifIdsRef.current.has(n.id)
         );
         if (freshUnread.length > 0) {
           const newest = freshUnread[0];
+          const isPopupHandled = unreadBroadcasts.some((b) => b.id === newest.id);
           if (document.hidden) {
             void showServiceWorkerNotification({
               title: newest.title,
@@ -168,7 +318,7 @@ export function AppShell({
               link: newest.link && !newest.link.includes('missing-data') ? newest.link : '/requests.html',
               tag: `iems-notif-${newest.id}`,
             });
-          } else {
+          } else if (!isPopupHandled) {
             toast.info(newest.title, {
               description: newest.body || undefined,
             });
@@ -184,7 +334,37 @@ export function AppShell({
     } catch {
       // silent polling failure
     }
-  }, [user]);
+  }, [user, readDismissedPopupIds]);
+
+  const handleDismissPopupMessages = useCallback(
+    (navigateToLink?: string | null) => {
+      const targets = popupMessages;
+      setPopupMessages([]);
+      if (user?.id && targets.length > 0) {
+        const targetIds = targets.map((m) => m.id);
+        saveDismissedPopupIds(user.id, targetIds);
+        const idSet = new Set(targetIds);
+        setNotifications((prev) =>
+          prev.map((n) => (idSet.has(n.id) ? { ...n, is_read: true } : n))
+        );
+        setUnreadCount((prev) => {
+          const next = Math.max(0, prev - targets.length);
+          syncAppBadge(next);
+          return next;
+        });
+        for (const id of targetIds) {
+          void api(`/api/notifications/${id}/read`, {
+            method: 'POST',
+            keepalive: true,
+          }).catch(() => {});
+        }
+      }
+      if (navigateToLink && !navigateToLink.includes('missing-data')) {
+        navigate(navigateToLink);
+      }
+    },
+    [popupMessages, user?.id, saveDismissedPopupIds, navigate]
+  );
 
   const {
     isNotificationSupported,
@@ -229,13 +409,21 @@ export function AppShell({
         loadNotifications();
       }
     };
+    const onOpenBroadcast = (e: Event) => {
+      const detail = (e as CustomEvent<BroadcastPrefill | undefined>)?.detail || null;
+      setBroadcastPrefill(detail);
+      setNotifOpen(false);
+      setBroadcastOpen(true);
+    };
     window.addEventListener('iems:refresh-badges', onRefresh);
     window.addEventListener('focus', onVisibilityOrFocus);
+    window.addEventListener('iems:open-broadcast', onOpenBroadcast);
     document.addEventListener('visibilitychange', onVisibilityOrFocus);
     return () => {
       window.clearInterval(timer);
       window.removeEventListener('iems:refresh-badges', onRefresh);
       window.removeEventListener('focus', onVisibilityOrFocus);
+      window.removeEventListener('iems:open-broadcast', onOpenBroadcast);
       document.removeEventListener('visibilitychange', onVisibilityOrFocus);
     };
   }, [loadNotifications]);
@@ -623,20 +811,36 @@ export function AppShell({
                 collisionPadding={12}
                 className="w-[min(21rem,calc(100vw-1.5rem))] p-0 overflow-hidden"
               >
-                <div className="flex items-center justify-between border-b border-border px-3.5 py-2.5 bg-muted/40">
+                <div className="flex items-center justify-between gap-2 border-b border-border px-3.5 py-2.5 bg-muted/40">
                   <span className="text-xs font-bold text-foreground">
                     الإشعارات {unreadCount > 0 ? `(${unreadCount})` : ''}
                   </span>
-                  {unreadCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={handleMarkAllRead}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline cursor-pointer"
-                    >
-                      <CheckCheck className="h-3.5 w-3.5" />
-                      <span>قراءة الكل</span>
-                    </button>
-                  )}
+                  <div className="flex items-center gap-2.5">
+                    {!isEmployee && isSupervisorUp && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBroadcastPrefill(null);
+                          setNotifOpen(false);
+                          setBroadcastOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md bg-primary/10 px-2 py-1 text-[11px] font-bold text-primary hover:bg-primary/20 cursor-pointer"
+                      >
+                        <Send className="h-3 w-3" />
+                        <span>إرسال إشعار</span>
+                      </button>
+                    )}
+                    {unreadCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleMarkAllRead}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+                      >
+                        <CheckCheck className="h-3.5 w-3.5" />
+                        <span>قراءة الكل</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* Device / PWA Push Notification Status Control */}
@@ -680,7 +884,7 @@ export function AppShell({
                     ) : (
                       <>
                         <span className="text-muted-foreground font-medium">
-                          استلم تنبيهات الطلبات على جهازك
+                          استلم تنبيهات الطلبات والحضور والإعلانات
                         </span>
                         <button
                           type="button"
@@ -702,37 +906,53 @@ export function AppShell({
                       لا توجد إشعارات حالياً
                     </div>
                   ) : (
-                    notifications.map((n) => (
-                      <button
-                        key={n.id}
-                        type="button"
-                        onClick={() => handleOpenNotification(n)}
-                        className={cn(
-                          'w-full text-start px-3.5 py-2.5 transition-colors hover:bg-muted/50 cursor-pointer flex flex-col gap-0.5',
-                          !n.is_read && 'bg-accent/35'
-                        )}
-                      >
-                        <div className="flex items-center justify-between gap-2">
+                    notifications.map((n) => {
+                      const vis = getNotificationVisual(n.type);
+                      const TypeIcon = vis.icon;
+                      return (
+                        <button
+                          key={n.id}
+                          type="button"
+                          onClick={() => handleOpenNotification(n)}
+                          className={cn(
+                            'w-full text-start px-3.5 py-2.5 transition-colors hover:bg-muted/50 cursor-pointer flex items-start gap-2.5',
+                            !n.is_read && 'bg-accent/35'
+                          )}
+                        >
                           <span
                             className={cn(
-                              'text-xs font-bold line-clamp-1',
-                              !n.is_read ? 'text-primary' : 'text-foreground'
+                              'mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg',
+                              vis.boxClass
                             )}
                           >
-                            {n.title}
+                            <TypeIcon className="h-3.5 w-3.5" />
                           </span>
-                          {!n.is_read && (
-                            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
-                          )}
-                        </div>
-                        {n.body && (
-                          <p className="text-[11px] text-muted-foreground line-clamp-2">{n.body}</p>
-                        )}
-                        <span className="text-[10px] text-muted-foreground/80 mt-0.5">
-                          {fmtDateTime(n.created_at)}
-                        </span>
-                      </button>
-                    ))
+                          <div className="min-w-0 flex-1 flex flex-col gap-0.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span
+                                className={cn(
+                                  'text-xs font-bold line-clamp-1',
+                                  !n.is_read ? 'text-primary' : 'text-foreground'
+                                )}
+                              >
+                                {n.title}
+                              </span>
+                              {!n.is_read && (
+                                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
+                              )}
+                            </div>
+                            {n.body && (
+                              <p className="text-[11px] text-muted-foreground line-clamp-2">
+                                {n.body}
+                              </p>
+                            )}
+                            <span className="text-[10px] text-muted-foreground/80 mt-0.5">
+                              {fmtDateTime(n.created_at)}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })
                   )}
                 </div>
               </PopoverContent>
@@ -838,16 +1058,24 @@ export function AppShell({
               </DropdownMenuContent>
             </DropdownMenu>
 
-            {/* Intercom Partner Logo visible on all viewports */}
+            {/* Co-brand Partner Logos: Intercom + National Bank of Egypt Emblem */}
             <span className="hidden min-[380px]:inline-block h-4 sm:h-5 w-[1px] bg-border mx-0.5" />
             <Link
               to="/home.html"
-              className="flex items-center shrink-0 focus:outline-none"
-              title="Intercom"
+              className="flex items-center gap-1.5 sm:gap-2 shrink-0 focus:outline-none"
+              title="Intercom × البنك الأهلي المصري"
             >
               <img
                 src={theme === 'dark' ? '/logo-dark.png' : '/logo.png'}
                 alt="Intercom"
+                referrerPolicy="no-referrer"
+                className="h-4 min-[360px]:h-5 min-[420px]:h-6 sm:h-7 lg:h-8 w-auto object-contain"
+              />
+              <span className="h-3.5 sm:h-4 w-[1px] bg-border/80 shrink-0" aria-hidden="true" />
+              <img
+                src="/nbe-icon.png"
+                alt="البنك الأهلي المصري"
+                referrerPolicy="no-referrer"
                 className="h-4 min-[360px]:h-5 min-[420px]:h-6 sm:h-7 lg:h-8 w-auto object-contain"
               />
             </Link>
@@ -1027,9 +1255,6 @@ export function AppShell({
           </nav>
         </div>
       )}
-
-      {/* Slot immediately after topbar (e.g. Home System Banner) */}
-      {beforeContent}
 
       {/* Main Content */}
       <main className={cn('flex-1 w-full mx-auto px-4 sm:px-6 py-6', maxWidthClass)}>
@@ -1225,6 +1450,153 @@ export function AppShell({
               )}
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {!isEmployee && isSupervisorUp && (
+        <BroadcastNotificationDialog
+          open={broadcastOpen}
+          onOpenChange={setBroadcastOpen}
+          prefill={broadcastPrefill}
+          onSent={loadNotifications}
+        />
+      )}
+
+      {/* Post-login / incoming sent notification popup (dismissible permanently via إلغاء) */}
+      <Dialog
+        open={popupMessages.length > 0}
+        onOpenChange={(open: boolean) => {
+          if (!open) handleDismissPopupMessages();
+        }}
+      >
+        <DialogContent
+          dir="rtl"
+          className="sm:max-w-[500px] max-h-[88dvh] overflow-y-auto p-0 gap-0 rounded-2xl border border-border/80 bg-card shadow-2xl"
+        >
+          {popupMessages.length > 0 &&
+            (() => {
+              const primary = popupMessages[0];
+              const visual = getNotificationVisual(primary.type);
+              const Icon = visual.icon;
+              const meta = getBroadcastPopupMeta(primary.type, primary.body);
+              const extraMessages = popupMessages.slice(1);
+              const hasCustomLink =
+                Boolean(primary.link) &&
+                primary.link !== '/home.html' &&
+                !String(primary.link).includes('missing-data');
+
+              return (
+                <>
+                  {/* Subtle Top Category Accent Line */}
+                  <div className={cn('h-1.5 w-full rounded-t-2xl shrink-0', meta.topBarClass)} />
+
+                  {/* Clean Card Header */}
+                  <div className="px-6 pt-5 pb-4 bg-card">
+                    <div className="flex items-center gap-2 text-xs font-bold mb-3.5 pl-7">
+                      <span className={meta.labelClass}>{meta.label}</span>
+                      <span className="text-muted-foreground/45" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="text-muted-foreground font-medium tabular-nums">
+                        {fmtDateTime(primary.created_at)}
+                      </span>
+                    </div>
+
+                    <DialogHeader className="text-right space-y-0">
+                      <div className="flex items-start gap-3.5">
+                        <span
+                          className={cn(
+                            'flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl',
+                            meta.iconWrap
+                          )}
+                        >
+                          <Icon className="h-5 w-5" />
+                        </span>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <DialogTitle className="text-base sm:text-lg font-black leading-snug text-foreground text-balance">
+                            {primary.title}
+                          </DialogTitle>
+                          <DialogDescription className="text-xs font-medium text-muted-foreground">
+                            {meta.senderName
+                              ? `مرسل من: ${meta.senderName}`
+                              : 'رسالة إدارية عبر مركز الإشعارات'}
+                          </DialogDescription>
+                        </div>
+                      </div>
+                    </DialogHeader>
+                  </div>
+
+                  {/* Framed Message Body Area */}
+                  <div className="px-6 pb-5 space-y-4 bg-card">
+                    <div className="rounded-xl border border-border/70 bg-secondary/35 px-4 py-3.5">
+                      {meta.bodyText ? (
+                        <p className="text-sm sm:text-[15px] leading-7 text-foreground whitespace-pre-line">
+                          {meta.bodyText}
+                        </p>
+                      ) : (
+                        <p className="text-sm leading-relaxed text-muted-foreground">
+                          تم إرسال هذا التنبيه إليك من إدارة النظام — يرجى الاطلاع والمتابعة.
+                        </p>
+                      )}
+                    </div>
+
+                    {extraMessages.length > 0 && (
+                      <div className="border-t border-border/70 pt-3.5 space-y-2.5">
+                        <div className="text-xs font-bold text-muted-foreground">
+                          رسائل إضافية غير مقروءة ({extraMessages.length})
+                        </div>
+                        {extraMessages.map((msg) => {
+                          const extraMeta = getBroadcastPopupMeta(msg.type, msg.body);
+                          return (
+                            <div
+                              key={msg.id}
+                              className="rounded-lg border border-border/60 bg-secondary/20 px-3.5 py-2.5 space-y-1"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-foreground">
+                                  {msg.title}
+                                </span>
+                                <span className="text-[11px] text-muted-foreground tabular-nums shrink-0">
+                                  {fmtDateTime(msg.created_at)}
+                                </span>
+                              </div>
+                              {extraMeta.bodyText && (
+                                <p className="text-xs text-muted-foreground leading-relaxed whitespace-pre-line">
+                                  {extraMeta.bodyText}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Minimal Action Footer */}
+                  <DialogFooter className="px-6 py-3.5 border-t border-border/70 bg-secondary/20 flex-row items-center justify-end gap-2.5">
+                    {hasCustomLink && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleDismissPopupMessages(primary.link)}
+                        className="font-bold"
+                      >
+                        عرض التفاصيل
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => handleDismissPopupMessages()}
+                      className="px-6 font-bold"
+                    >
+                      إلغاء
+                    </Button>
+                  </DialogFooter>
+                </>
+              );
+            })()}
         </DialogContent>
       </Dialog>
     </div>

@@ -128,4 +128,3 @@ export function payrollCycle(
   const s = start.toISOString().slice(0, 10);
   return { start: s, end: end.toISOString().slice(0, 10), monthKey: s.slice(0, 7) };
 }
-

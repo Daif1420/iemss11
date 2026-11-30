@@ -10,6 +10,10 @@ const {
   addHrCompanySql,
 } = require('../middleware/auth');
 const { getSystemConfig } = require('../utils/systemSettings');
+const {
+  computeEmployeeCelebration,
+  acknowledgeEmployeeCelebration,
+} = require('../utils/celebrations');
 
 const router = express.Router();
 
@@ -52,6 +56,41 @@ function dateFilterSql(alias, from, to, params) {
   if (to) { sql += ` AND ${alias}.entry_date <= ?`; params.push(to); }
   return sql;
 }
+
+router.get('/list', requireAuth, async (req, res) => {
+  const hrCompanies = getHrCompanies(req);
+  if (hrCompanies) {
+    if (!hrCompanies.length) return res.json({ employees: [] });
+    const params = [];
+    const whereSql = addHrCompanySql("role = 'employee'", params, 'company', hrCompanies);
+    const rows = (await db.prepare(`
+      SELECT id, name, shift, company, department
+      FROM employees WHERE ${whereSql} ORDER BY name
+    `).all(...params));
+    return res.json({ employees: rows });
+  }
+  if (isAdminOrHr(req)) {
+    const rows = (await db.prepare(`
+      SELECT id, name, shift, company, department
+      FROM employees WHERE role = 'employee' ORDER BY name
+    `).all());
+    return res.json({ employees: rows });
+  }
+  const supShifts = getSupervisorShifts(req);
+  if (supShifts) {
+    if (!supShifts.length) return res.json({ employees: [] });
+    const rows = (await db.prepare(`
+      SELECT id, name, shift, company, department
+      FROM employees WHERE role = 'employee' AND UPPER(TRIM(COALESCE(shift,''))) IN (${supShifts.map(() => '?').join(',')}) ORDER BY name
+    `).all(...supShifts));
+    return res.json({ employees: rows });
+  }
+  const self = (await db.prepare(`
+    SELECT id, name, shift, company, department
+    FROM employees WHERE id = ? AND role = 'employee'
+  `).get(req.user.id));
+  res.json({ employees: self ? [self] : [] });
+});
 
 router.get('/stages', requireAuth, async (req, res) => {
   if (isHrManager(req)) {
@@ -317,8 +356,42 @@ router.get('/dashboard', requireAuth, async (req, res) => {
   res.json(payload);
 });
 
+router.get('/months', requireAuth, async (req, res) => {
+  const rows = await db.prepare(`SELECT DISTINCT month_start FROM employee_monthly_summary ORDER BY month_start DESC`).all();
+  res.json({ months: rows.map(r => String(r.month_start).slice(0, 7)) });
+});
+
+router.get('/me/celebration', requireAuth, async (req, res) => {
+  try {
+    const payload = await computeEmployeeCelebration(req.user.id, {
+      computeTop5ByStage,
+    });
+    res.json(payload);
+  } catch (err) {
+    console.error('Celebration check error:', err);
+    res.status(500).json({ error: 'تعذر تحميل بيانات التكريم.' });
+  }
+});
+
+router.post('/me/celebration/ack', requireAuth, async (req, res) => {
+  try {
+    const key = String(req.body?.celebrationKey ?? '').trim();
+    if (!key) {
+      return res.status(400).json({ error: 'معرف التهنئة مطلوب.' });
+    }
+    await acknowledgeEmployeeCelebration(req.user.id, key);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Celebration ack error:', err);
+    res.status(500).json({ error: 'تعذر حفظ حالة استلام التهنئة.' });
+  }
+});
+
 router.get('/:id', requireAuth, async (req, res) => {
   const targetId = Number(req.params.id);
+  if (!Number.isInteger(targetId) || targetId <= 0) {
+    return res.status(400).json({ error: 'معرف الموظف غير صالح.' });
+  }
   if (!canAccess(req, targetId)) {
     return res.status(403).json({ error: 'غير مصرح لك برؤية بيانات موظف آخر' });
   }

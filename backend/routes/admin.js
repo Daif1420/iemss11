@@ -1,3 +1,5 @@
+const path = require('path');
+const fs = require('fs');
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const db = require('../database/init');
@@ -18,6 +20,7 @@ const {
 } = require('../middleware/auth');
 const { parseMasterWorkbook } = require('../utils/master-import');
 const { computeTop5ByStage } = require('./employee');
+const { notifyUsers } = require('./notifications');
 const {
   getSystemConfig,
   saveSystemConfig,
@@ -25,8 +28,163 @@ const {
   executeDatabasePurge,
   maybeRunAutoPurge,
 } = require('../utils/systemSettings');
+const {
+  getCelebrationConfig,
+  saveCelebrationConfig,
+  computeEmployeeCelebration,
+} = require('../utils/celebrations');
 
 const router = express.Router();
+const ROLE_ARABIC_LABELS = {
+  system_creator: 'منشئ النظام',
+  admin: 'مدير النظام',
+  hr_manager: 'مدير الموارد البشرية',
+  supervisor: 'مشرف شيفت',
+  employee: 'موظف',
+};
+
+async function sendMasterImportNotifications({ req, result, monthStart, sysCfgImport }) {
+  try {
+    const cycleEnd = new Date(`${monthStart}T00:00:00Z`);
+    cycleEnd.setUTCMonth(cycleEnd.getUTCMonth() + 1);
+    cycleEnd.setUTCDate(cycleEnd.getUTCDate() - 1);
+    const cycleEndIso = cycleEnd.toISOString().slice(0, 10);
+    const monthLabel = monthStart.slice(0, 7);
+
+    // 1. Notify employees whose data was updated or added
+    const touchedEmpIds = [
+      ...(result.updatedEmployees || []).map((e) => Number(e.id)),
+      ...(result.createdEmployees || []).map((e) => Number(e.id)),
+    ].filter(Number.isInteger);
+    if (touchedEmpIds.length) {
+      await notifyUsers(touchedEmpIds, {
+        type: 'data_update',
+        title: 'تم تحديث بيانات الحضور والأداء',
+        body: `تم تحديث سجلاتك لشهر ${monthLabel} — يمكنك مراجعة حضورك وتارجتك الآن.`,
+        link: '/home.html',
+      });
+    }
+
+    // 2. Congratulate Top 5 achievers if employee Top 5 display is enabled
+    if (sysCfgImport?.displayAndFeatures?.showTop5ToEmployees !== false) {
+      try {
+        const { top5ByStage } = await computeTop5ByStage(monthStart, cycleEndIso, [], []);
+        const empRanksMap = new Map();
+        for (const [stage, rows] of Object.entries(top5ByStage || {})) {
+          for (const r of rows || []) {
+            const eid = Number(r.id);
+            if (!Number.isInteger(eid)) continue;
+            if (!empRanksMap.has(eid)) empRanksMap.set(eid, []);
+            empRanksMap.get(eid).push({ stage, rank: r.rank });
+          }
+        }
+        await Promise.allSettled(
+          [...empRanksMap.entries()].map(([eid, ranks]) => {
+            const summaryText = ranks
+              .slice(0, 3)
+              .map((x) => `#${x.rank} في ${x.stage}`)
+              .join('، ');
+            return notifyUsers([eid], {
+              type: 'achievement',
+              title: 'تهنئة! أنت ضمن قائمة أفضل 5 (Top 5)',
+              body: `حققت ترتيباً متقدماً (${summaryText}) لشهر ${monthLabel}. استمر في التميز!`,
+              link: '/home.html',
+            });
+          })
+        );
+      } catch (err) {
+        console.warn('Top 5 notification warning:', err?.message);
+      }
+    }
+
+    // 3. Unauthorized absence threshold warnings for employees & scoped managers
+    try {
+      const absThreshold = Math.max(1, Number(sysCfgImport?.payroll?.unauthorizedAbsenceThreshold) || 3);
+      const flagged = await db
+        .prepare(
+          `SELECT e.id, e.name, e.company, e.shift, e.department,
+                  COUNT(*) AS unauthorized_days,
+                  MIN(sd.entry_date) AS first_absence,
+                  MAX(sd.entry_date) AS last_absence
+           FROM stage_daily sd
+           JOIN employees e ON e.id = sd.employee_id
+           WHERE e.role = 'employee' AND sd.stage = 'الحضور' AND TRIM(COALESCE(sd.value_text, '')) = 'ب'
+             AND sd.entry_date >= ? AND sd.entry_date <= ?
+           GROUP BY e.id, e.name, e.company, e.shift, e.department
+           HAVING COUNT(*) >= ?
+           ORDER BY unauthorized_days DESC, e.name ASC`
+        )
+        .all(monthStart, cycleEndIso, absThreshold);
+
+      if (flagged.length) {
+        await Promise.allSettled(
+          flagged.map((f) =>
+            notifyUsers([Number(f.id)], {
+              type: 'warning',
+              title: 'تنبيه: تجاوز رصيد الغياب بدون إذن',
+              body: `تم تسجيل ${Number(f.unauthorized_days)} أيام غياب بدون إذن خلال دورة ${monthLabel}. يرجى التواصل مع المشرف أو الموارد البشرية.`,
+              link: '/home.html',
+            })
+          )
+        );
+
+        const managers = await db
+          .prepare(
+            "SELECT id, role, company, shift, supervisor_shifts, hr_companies, status FROM employees WHERE role IN ('system_creator','admin','hr_manager','supervisor') AND COALESCE(status, 'active') = 'active'"
+          )
+          .all();
+
+        for (const mgr of managers) {
+          const mgrId = Number(mgr.id);
+          if (mgrId === Number(req.user.id)) continue;
+          let matched = flagged;
+          if (mgr.role === 'hr_manager') {
+            const comps = normalizeCompaniesList(mgr.hr_companies, mgr.company);
+            matched = flagged.filter((f) => companyMatchesList(f.company, comps));
+          } else if (mgr.role === 'supervisor') {
+            const shifts = Array.isArray(mgr.supervisor_shifts) && mgr.supervisor_shifts.length
+              ? mgr.supervisor_shifts.map((s) => String(s || '').trim().toUpperCase())
+              : (mgr.shift ? [String(mgr.shift).trim().toUpperCase()] : []);
+            matched = flagged.filter((f) => shifts.includes(String(f.shift || '').trim().toUpperCase()));
+          }
+          if (matched.length) {
+            const previewNames = matched.slice(0, 3).map((x) => x.name).join('، ');
+            await notifyUsers([mgrId], {
+              type: 'attendance_alert',
+              title: `تنبيه غياب بدون إذن (${matched.length} موظف)`,
+              body: `وصل إلى ${absThreshold} أيام فأكثر: ${previewNames}${matched.length > 3 ? ` وآخرون (${matched.length - 3})` : ''}`,
+              link: '/home.html',
+            });
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('Absence alert notification warning:', err?.message);
+    }
+
+    // 4. Notify other Admins / System Creator of Master import completion
+    try {
+      const admins = await db
+        .prepare(
+          "SELECT id, status FROM employees WHERE role IN ('system_creator','admin') AND COALESCE(status, 'active') = 'active'"
+        )
+        .all();
+      const adminIds = admins.map((a) => Number(a.id)).filter((id) => id !== Number(req.user.id));
+      if (adminIds.length) {
+        await notifyUsers(adminIds, {
+          type: 'system_import',
+          title: 'تم تحديث بيانات شيت Master',
+          body: `بواسطة ${req.user.name}: ${result.updated} محدث، ${result.created} جديد، ${result.daily} سجل يومي.`,
+          link: '/admin-import.html',
+        });
+      }
+    } catch (err) {
+      console.warn('Admin import notification warning:', err?.message);
+    }
+  } catch (err) {
+    console.warn('Master import notifications error:', err?.message);
+  }
+}
 function parseList(v){const a=Array.isArray(v)?v:String(v??'').split(',');return [...new Set(a.flatMap(x=>String(x).split(',')).map(x=>x.trim()).filter(x=>x&&x!=='__ALL__'))];}
 
 const DEFAULT_PASSWORD = 'P@ssw0rd';
@@ -705,6 +863,7 @@ router.post('/import-master', requireAuth, requireUploader, async (req, res) => 
     );
 
     await writeAudit(req, 'import_master', 'import', null, { filename: filename || 'Master.xlsx', month_start: monthStart, updated: result.updated, created: result.created, daily: result.daily, stage_targets: result.stageTargets, skipped: result.skipped });
+    void sendMasterImportNotifications({ req, result, monthStart, sysCfgImport });
     // New employee passwords are intentionally returned once to the admin so they can be distributed.
     res.json({
       ok: true,
@@ -820,6 +979,12 @@ router.post('/employee/:id/reset-password', requireAuth, requireSystemCreator, a
   const hash = bcrypt.hashSync(newPassword, 10);
   (await db.prepare('UPDATE employees SET password_hash = ?, must_change_password = FALSE WHERE id = ?').run(hash, targetId));
   await writeAudit(req, 'change_password', 'employee', targetId, { generated });
+  void notifyUsers([targetId], {
+    type: 'security',
+    title: 'تنبيه أمان: تم تحديث كلمة المرور',
+    body: 'قامت الإدارة بتحديث كلمة مرور حسابك. لا تشارك كلمة المرور مع أي شخص.',
+    link: '/home.html',
+  });
 
   res.json({ ok: true, message: 'تم تغيير كلمة المرور بنجاح.', password: generated ? newPassword : undefined });
 });
@@ -946,6 +1111,12 @@ router.patch('/employee/:id/role', requireAuth, requireAdmin, async (req, res) =
   await db.prepare('UPDATE employees SET role = ?, supervisor_shifts = ?::text[], hr_companies = ?::text[] WHERE id = ?')
     .run(role, supervisorShifts, hrCompanies, targetId);
   await writeAudit(req, 'change_role', 'employee', targetId, { from: target.role, to: role, supervisorShifts, hrCompanies });
+  void notifyUsers([targetId], {
+    type: 'role_changed',
+    title: 'تم تحديث صلاحية حسابك في النظام',
+    body: `صلاحيتك الحالية أصبحت: ${ROLE_ARABIC_LABELS[role] || role} (بواسطة ${req.user.name})`,
+    link: '/home.html',
+  });
   res.json({ ok: true, message: 'تم تحديث الصلاحية بنجاح.', role, supervisorShifts: supervisorShifts || [], hrCompanies });
 });
 
@@ -1031,6 +1202,12 @@ router.post('/employee/:id/reset-default', requireAuth, requireSystemCreator, as
   const hash = bcrypt.hashSync(configuredPw, 10);
   (await db.prepare('UPDATE employees SET password_hash = ?, must_change_password = FALSE WHERE id = ?').run(hash, targetId));
   await writeAudit(req, 'reset_default_password', 'employee', targetId, {});
+  void notifyUsers([targetId], {
+    type: 'security',
+    title: 'تنبيه أمان: إعادة تعيين كلمة المرور',
+    body: 'تمت إعادة تعيين كلمة مرور حسابك إلى كلمة المرور الافتراضية بواسطة الإدارة.',
+    link: '/home.html',
+  });
 
   res.json({ ok: true, message: 'تم إعادة كلمة المرور إلى الافتراضية.', password: configuredPw });
 });
@@ -1069,6 +1246,14 @@ router.post('/import-passwords', requireAuth, requireSystemCreator, async (req, 
     updated: updated.length, not_found: notFound.length, invalid: invalid.length, protected: protectedIds.length,
     updated_ids: updated
   });
+  if (updated.length) {
+    void notifyUsers(updated, {
+      type: 'security',
+      title: 'تنبيه أمان: تم تحديث كلمة المرور',
+      body: 'تم تحديث كلمة مرور حسابك بواسطة إدارة النظام.',
+      link: '/home.html',
+    });
+  }
 
   res.json({
     ok: true,
@@ -1141,7 +1326,14 @@ router.patch('/employee/:id', requireAuth, requireSystemCreator, async (req, res
     return res.status(400).json({ error: 'تعذر تحديث بيانات الموظف.' });
   }
 
-  const updated = (await db.prepare('SELECT id, emp_num, name, education, residence, company, shift, department FROM employees WHERE id = ?').get(newId !== null ? newId : targetId));
+  const finalTargetId = newId !== null ? newId : targetId;
+  const updated = (await db.prepare('SELECT id, emp_num, name, education, residence, company, shift, department FROM employees WHERE id = ?').get(finalTargetId));
+  void notifyUsers([finalTargetId], {
+    type: 'account_update',
+    title: 'تم تحديث بيانات ملفك الوظيفي',
+    body: `تم تعديل بياناتك الوظيفية بواسطة ${req.user.name}.`,
+    link: '/home.html',
+  });
   res.json({ ok: true, employee: updated });
 });
 
@@ -1150,8 +1342,8 @@ const DEPARTURE_REASONS=['استقالة','كثرة الغياب عن العمل
 function normalizeDepartureReason(value){ return String(value ?? '').replace(/\s+/g,' ').trim(); }
 function isValidDepartureDate(value){ const d=String(value ?? '').trim(); if(!/^\d{4}-\d{2}-\d{2}$/.test(d)) return false; const [y,m,day]=d.split('-').map(Number); const dt=new Date(Date.UTC(y,m-1,day)); return dt.getUTCFullYear()===y && dt.getUTCMonth()===m-1 && dt.getUTCDate()===day; }
 router.get('/employee/:id/departure',requireAuth,requireSupervisor,async(req,res)=>{const id=Number(req.params.id);const emp=await db.prepare("SELECT id,role,shift,company,left_date,departure_reason,status FROM employees WHERE id=?").get(id);if(!emp||emp.role!=='employee')return res.status(404).json({error:'الموظف غير موجود.'});if(req.user.role==='supervisor'){const allowed=Array.isArray(req.user.supervisorShifts)&&req.user.supervisorShifts.length?req.user.supervisorShifts:[req.user.shift||''];if(!allowed.includes(String(emp.shift||'')))return res.status(403).json({error:'لا يمكنك الوصول إلى موظف خارج الشيفتات المسندة إليك.'});}const hrCompanies=getHrCompanies(req);if(hrCompanies&&!companyMatchesList(emp.company,hrCompanies))return res.status(403).json({error:'لا يمكنك الوصول إلى موظف خارج الشركة المسندة إليك.'});res.json({departure:{leftDate:emp.left_date?String(emp.left_date).slice(0,10):'',reason:emp.departure_reason||'',status:emp.status||'active'}})});
-router.patch('/employee/:id/departure',requireAuth,requireSupervisor,async(req,res)=>{const id=Number(req.params.id);const emp=await db.prepare("SELECT id,role,shift,company FROM employees WHERE id=?").get(id);if(!emp||emp.role!=='employee')return res.status(404).json({error:'الموظف غير موجود.'});if(req.user.role==='supervisor'){const allowed=Array.isArray(req.user.supervisorShifts)&&req.user.supervisorShifts.length?req.user.supervisorShifts:[req.user.shift||''];if(!allowed.includes(String(emp.shift||'')))return res.status(403).json({error:'لا يمكنك تسجيل مغادرة موظف خارج الشيفتات المسندة إليك.'});}const hrCompanies=getHrCompanies(req);if(hrCompanies&&!companyMatchesList(emp.company,hrCompanies))return res.status(403).json({error:'لا يمكنك تسجيل مغادرة موظف خارج الشركة المسندة إليك.'});const sysCfg=await getSystemConfig();const configuredReasons=[...new Set([...(sysCfg.departmentsAndLists?.departureReasons||[]),...DEPARTURE_REASONS])];const d=String(req.body?.leftDate||'').trim(),r=normalizeDepartureReason(req.body?.reason);const matchedReason=configuredReasons.find(x=>normalizeDepartureReason(x)===r);if(!isValidDepartureDate(d)||!matchedReason)return res.status(400).json({error:!isValidDepartureDate(d)?'تاريخ المغادرة غير صالح.': 'اختر سبب مغادرة صحيح.'});await db.prepare("UPDATE employees SET status='left',left_date=?,departure_reason=? WHERE id=?").run(d,matchedReason,id);await writeAudit(req,'mark_employee_left','employee',id,{left_date:d,departure_reason:matchedReason});res.json({ok:true,departure:{leftDate:d,reason:matchedReason}})});
-router.patch('/employee/:id/reactivate',requireAuth,requireSystemCreator,async(req,res)=>{const id=Number(req.params.id);await db.prepare("UPDATE employees SET status='active',left_date=NULL,departure_reason=NULL WHERE id=? AND role='employee'").run(id);await writeAudit(req,'reactivate_employee','employee',id,{});res.json({ok:true})});
+router.patch('/employee/:id/departure',requireAuth,requireSupervisor,async(req,res)=>{const id=Number(req.params.id);const emp=await db.prepare("SELECT id,name,role,shift,company FROM employees WHERE id=?").get(id);if(!emp||emp.role!=='employee')return res.status(404).json({error:'الموظف غير موجود.'});if(req.user.role==='supervisor'){const allowed=Array.isArray(req.user.supervisorShifts)&&req.user.supervisorShifts.length?req.user.supervisorShifts:[req.user.shift||''];if(!allowed.includes(String(emp.shift||'')))return res.status(403).json({error:'لا يمكنك تسجيل مغادرة موظف خارج الشيفتات المسندة إليك.'});}const hrCompanies=getHrCompanies(req);if(hrCompanies&&!companyMatchesList(emp.company,hrCompanies))return res.status(403).json({error:'لا يمكنك تسجيل مغادرة موظف خارج الشركة المسندة إليك.'});const sysCfg=await getSystemConfig();const configuredReasons=[...new Set([...(sysCfg.departmentsAndLists?.departureReasons||[]),...DEPARTURE_REASONS])];const d=String(req.body?.leftDate||'').trim(),r=normalizeDepartureReason(req.body?.reason);const matchedReason=configuredReasons.find(x=>normalizeDepartureReason(x)===r);if(!isValidDepartureDate(d)||!matchedReason)return res.status(400).json({error:!isValidDepartureDate(d)?'تاريخ المغادرة غير صالح.': 'اختر سبب مغادرة صحيح.'});await db.prepare("UPDATE employees SET status='left',left_date=?,departure_reason=? WHERE id=?").run(d,matchedReason,id);await writeAudit(req,'mark_employee_left','employee',id,{left_date:d,departure_reason:matchedReason});try{const mgrs=await db.prepare("SELECT id,role,company,hr_companies,status FROM employees WHERE role IN ('system_creator','admin','hr_manager') AND COALESCE(status,'active')='active'").all();const notifyIds=mgrs.filter(m=>Number(m.id)!==Number(req.user.id)&&(m.role!=='hr_manager'||companyMatchesList(emp.company,normalizeCompaniesList(m.hr_companies,m.company)))).map(m=>Number(m.id));if(notifyIds.length){void notifyUsers(notifyIds,{type:'employee_status',title:'تسجيل مغادرة موظف',body:`${emp.name||`#${id}`} (${d}) — السبب: ${matchedReason} · بواسطة ${req.user.name}`,link:'/employees-left.html'});}}catch{}res.json({ok:true,departure:{leftDate:d,reason:matchedReason}})});
+router.patch('/employee/:id/reactivate',requireAuth,requireSystemCreator,async(req,res)=>{const id=Number(req.params.id);await db.prepare("UPDATE employees SET status='active',left_date=NULL,departure_reason=NULL WHERE id=? AND role='employee'").run(id);await writeAudit(req,'reactivate_employee','employee',id,{});void notifyUsers([id],{type:'employee_status',title:'تم إعادة تفعيل حسابك الوظيفي',body:'تمت استعادة حالة حسابك إلى موظف نشط في النظام.',link:'/home.html'});res.json({ok:true})});
 router.get('/employee-group/:group',requireAuth,requireSupervisor,async(req,res)=>{const g=String(req.params.group||'all');if(!['all','current','left','archive'].includes(g))return res.status(400).json({error:'تصنيف غير صالح.'});const sc=req.user.role==='supervisor', supervisorShifts=Array.isArray(req.user.supervisorShifts)&&req.user.supervisorShifts.length?req.user.supervisorShifts:[req.user.shift||''], ps=sc?[supervisorShifts]:[];let sq=sc?` AND e.shift = ANY(?::text[])`:'';const hrCompanies=getHrCompanies(req);if(hrCompanies){sq=addHrCompanySql(sq,ps,'e.company',hrCompanies);}let st='';if(g==='current')st=" AND COALESCE(e.status,'active')='active'";if(g==='left')st=" AND e.status='left'";if(g==='archive')st=" AND e.status='archive'";const rows=await db.prepare(`SELECT id,emp_num,name,education,company,shift,department,status,left_date,departure_reason,created_at,supervisor_shifts,hr_companies FROM employees e WHERE e.role='employee'${sq}${st} ORDER BY name`).all(...ps);res.json({employees:rows,total:rows.length,group:g})});
 // ---- Manual entry (data-entry screen, alternative to uploading the Master Excel sheet) ----
 
@@ -1222,6 +1414,12 @@ router.post('/manual/employee', requireAuth, requireAdminOrHr, async (req, res) 
         shift: cleanShift,
         department: cleanDepartment,
       });
+      void notifyUsers([id], {
+        type: 'account_update',
+        title: 'تم تحديث بيانات ملفك الوظيفي',
+        body: `تم تعديل بياناتك (الشركة/الشيفت/القسم) بواسطة ${req.user.name}.`,
+        link: '/home.html',
+      });
       return res.json({ ok: true, created: false, message: 'تم تحديث بيانات الموظف.' });
     }
 
@@ -1269,6 +1467,12 @@ router.post('/manual/daily', requireAuth, requireAdmin, async (req, res) => {
   const numeric = value !== '' && value !== null && value !== undefined && Number.isFinite(Number(value));
   try {
     (await upsertDaily.run(empId, String(stage).trim(), entry_date, numeric ? Number(value) : null, numeric ? null : (value === '' || value === null || value === undefined ? null : String(value))));
+    void notifyUsers([empId], {
+      type: 'data_update',
+      title: 'تم تحديث سجل يومي في ملفك',
+      body: `المرحلة: ${String(stage).trim()} بتاريخ ${entry_date}`,
+      link: '/home.html',
+    });
     res.json({ ok: true });
   } catch (err) {
     console.error('Manual daily upsert error:', err);
@@ -1311,12 +1515,20 @@ router.post('/manual/daily-batch', requireAuth, requireAdmin, async (req, res) =
         [empIds.slice(i, end), new Array(chunkLen).fill(stageName), dates.slice(i, end), nums.slice(i, end), texts.slice(i, end)]
       );
     }
-    return { saved, skipped };
+    return { saved, skipped, savedEmpIds: [...new Set(empIds)] };
   });
 
   try {
     const result = await tx(entries);
-    res.json({ ok: true, ...result, message: `تم حفظ ${result.saved} سجل${result.skipped ? `، وتخطي ${result.skipped} خانة فارغة/غير صالحة` : ''}.` });
+    if (result.savedEmpIds?.length) {
+      void notifyUsers(result.savedEmpIds, {
+        type: 'data_update',
+        title: 'تم تحديث سجلاتك اليومية',
+        body: `تم إدخال أو تعديل بيانات مرحلة "${stageName}" في ملفك.`,
+        link: '/home.html',
+      });
+    }
+    res.json({ ok: true, saved: result.saved, skipped: result.skipped, message: `تم حفظ ${result.saved} سجل${result.skipped ? `، وتخطي ${result.skipped} خانة فارغة/غير صالحة` : ''}.` });
   } catch (err) {
     console.error('Manual daily-batch upsert error:', err);
     res.status(400).json({ error: 'تعذر حفظ الجدول.' });
@@ -1363,6 +1575,12 @@ router.post('/manual/summary', requireAuth, requireAdmin, async (req, res) => {
       overtime_days: num(b.overtime_days), overtime_hours: num(b.overtime_hours),
       special_bonus_days: num(b.special_bonus_days), special_deductions: num(b.special_deductions),
     }));
+    void notifyUsers([empId], {
+      type: 'data_update',
+      title: 'تم تحديث الملخص الشهري',
+      body: 'تم تحديث ملخص الحضور والتارجت والحوافز الشهري الخاص بك.',
+      link: '/home.html',
+    });
     res.json({ ok: true, message: 'تم حفظ الملخص الشهري.' });
   } catch (err) {
     console.error('Manual summary upsert error:', err);
@@ -1394,6 +1612,14 @@ router.post('/manual/supervisor-target', requireAuth, requireAdmin, async (req, 
         employee_id=excluded.employee_id, target_daily=excluded.target_daily,
         target_monthly=excluded.target_monthly, metrics_json=excluded.metrics_json
     `).run(empId, String(supervisor_name).trim(), String(section).trim(), entry_date, num(target_daily), num(target_monthly), JSON.stringify(metrics || {})));
+    if (empId) {
+      void notifyUsers([empId], {
+        type: 'supervisor_target',
+        title: 'تم تحديث تارجت الإشراف',
+        body: `القسم: ${String(section).trim()} بتاريخ ${entry_date}`,
+        link: '/home.html',
+      });
+    }
     res.json({ ok: true, message: 'تم حفظ تارجت الإشراف.' });
   } catch (err) {
     console.error('Manual supervisor-target upsert error:', err);
@@ -1606,10 +1832,27 @@ function getBannerPayload(row) {
   return value && typeof value === 'object' ? value : {};
 }
 
+function resolveDefaultBannerPath() {
+  const candidates = [
+    path.join(__dirname, '../../frontend/public/welcome-banner.jpg'),
+    path.join(__dirname, '../../frontend/dist/welcome-banner.jpg'),
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
+
 router.get('/banner', requireAuth, async (req, res) => {
   const row = await db.prepare(`SELECT value_json FROM system_settings WHERE key = 'home_banner'`).get();
   const value = getBannerPayload(row);
-  res.json({ banner: value.data || null, filename: value.filename || null, updated_at: value.updated_at || null });
+  if (value.disabled) {
+    return res.json({ banner: null, disabled: true, filename: null, updated_at: value.updated_at || null });
+  }
+  const hasCustom = Boolean(value.data);
+  res.json({
+    banner: value.data || null,
+    isDefault: !hasCustom,
+    filename: value.filename || (hasCustom ? null : 'welcome-banner.jpg'),
+    updated_at: value.updated_at || null,
+  });
 });
 
 // The home page uses the binary endpoint so it does not have to download a
@@ -1617,16 +1860,26 @@ router.get('/banner', requireAuth, async (req, res) => {
 router.get('/banner/image', requireAuth, async (req, res) => {
   const row = await db.prepare(`SELECT value_json FROM system_settings WHERE key = 'home_banner'`).get();
   const value = getBannerPayload(row);
-  const match = String(value.data || '').match(/^data:(image\/(?:png|jpe?g|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
-  if (!match) return res.status(404).end();
+  if (value.disabled) return res.status(404).end();
 
-  const buffer = Buffer.from(match[2].replace(/\s/g, ''), 'base64');
-  if (!buffer.length) return res.status(404).end();
+  const match = String(value.data || '').match(/^data:(image\/(?:png|jpe?g|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (match) {
+    const buffer = Buffer.from(match[2].replace(/\s/g, ''), 'base64');
+    if (!buffer.length) return res.status(404).end();
+    res.set({
+      'Content-Type': match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase(),
+      'Cache-Control': 'private, no-store',
+    });
+    return res.send(buffer);
+  }
+
+  const defaultPath = resolveDefaultBannerPath();
+  if (!defaultPath) return res.status(404).end();
   res.set({
-    'Content-Type': match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase(),
+    'Content-Type': 'image/jpeg',
     'Cache-Control': 'private, no-store',
   });
-  return res.send(buffer);
+  return res.sendFile(defaultPath);
 });
 
 router.put('/banner', requireAuth, requireSystemCreator, async (req, res) => {
@@ -1642,11 +1895,32 @@ router.put('/banner', requireAuth, requireSystemCreator, async (req, res) => {
     ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_by=excluded.updated_by, updated_at=CURRENT_TIMESTAMP
   `).run(payload, Number(req.user.id));
   await writeAudit(req, 'update_banner', 'system_settings', 'home_banner', { filename: filename || 'banner' });
+  if (req.body?.notifyUsers === true) {
+    try {
+      const users = await db
+        .prepare("SELECT id, status FROM employees WHERE COALESCE(status, 'active') = 'active'")
+        .all();
+      const ids = users.map((u) => Number(u.id)).filter((id) => id !== Number(req.user.id));
+      if (ids.length) {
+        void notifyUsers(ids, {
+          type: 'announcement',
+          title: 'إعلان وبانر جديد في الرئيسية',
+          body: 'تم نشر إعلان بصري جديد في الصفحة الرئيسية — افتح التطبيق للاطلاع عليه.',
+          link: '/home.html',
+        });
+      }
+    } catch {}
+  }
   res.json({ ok: true, message: 'تم تحديث صورة البانر.' });
 });
 
 router.delete('/banner', requireAuth, requireSystemCreator, async (req, res) => {
-  await db.prepare(`DELETE FROM system_settings WHERE key = 'home_banner'`).run();
+  const payload = JSON.stringify({ disabled: true, updated_at: new Date().toISOString() });
+  await db.prepare(`
+    INSERT INTO system_settings (key, value_json, updated_by)
+    VALUES ('home_banner', ?::jsonb, ?)
+    ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_by=excluded.updated_by, updated_at=CURRENT_TIMESTAMP
+  `).run(payload, Number(req.user.id));
   await writeAudit(req, 'remove_banner', 'system_settings', 'home_banner', {});
   res.json({ ok: true, message: 'تم حذف صورة البانر.' });
 });
@@ -1752,6 +2026,171 @@ router.post('/system/auto-purge-run', requireAuth, requireSystemCreator, async (
     });
   } catch (err) {
     res.status(500).json({ error: err.message || 'تعذر تشغيل الحذف التلقائي.' });
+  }
+});
+
+// ---- Login Celebration & Honored Employees Management (Admin & System Creator) ----
+router.get('/celebrations', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const config = await getCelebrationConfig();
+    const empIds = config.entries.map((e) => Number(e.employeeId)).filter(Number.isInteger);
+    let empMap = new Map();
+    if (empIds.length) {
+      const rows = await db
+        .prepare(
+          `SELECT id, name, company, shift, department, status, role FROM employees WHERE id IN (${empIds
+            .map(() => '?')
+            .join(',')})`
+        )
+        .all(...empIds);
+      empMap = new Map(rows.map((r) => [Number(r.id), r]));
+    }
+    const enrichedEntries = config.entries.map((e) => {
+      const emp = empMap.get(Number(e.employeeId));
+      return {
+        ...e,
+        name: emp?.name || `موظف #${e.employeeId}`,
+        company: emp?.company || null,
+        shift: emp?.shift || null,
+        department: emp?.department || null,
+        status: emp?.status || null,
+      };
+    });
+    res.json({
+      ok: true,
+      config: {
+        ...config,
+        entries: enrichedEntries,
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'تعذر تحميل إعدادات التكريم.' });
+  }
+});
+
+router.put('/celebrations', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const prevCfg = await getCelebrationConfig();
+    const prevSet = new Set(prevCfg.entries.map((e) => Number(e.employeeId)));
+
+    const rawEntries = Array.isArray(body.entries) ? body.entries : [];
+    const candidateIds = [
+      ...new Set(
+        rawEntries
+          .map((e) => Number(e?.employeeId ?? e?.employee_id))
+          .filter((id) => Number.isInteger(id) && id > 0)
+      ),
+    ];
+
+    let validEmpMap = new Map();
+    if (candidateIds.length) {
+      const empRows = await db
+        .prepare(
+          `SELECT id, name, company, shift, department, status, role FROM employees WHERE id IN (${candidateIds
+            .map(() => '?')
+            .join(',')}) AND role = 'employee'`
+        )
+        .all(...candidateIds);
+      validEmpMap = new Map(empRows.map((r) => [Number(r.id), r]));
+    }
+
+    const prevMap = new Map(prevCfg.entries.map((e) => [Number(e.employeeId), e]));
+    const nowIso = new Date().toISOString();
+    const filteredEntries = rawEntries
+      .filter((e) => validEmpMap.has(Number(e?.employeeId ?? e?.employee_id)))
+      .map((e) => {
+        const empId = Number(e?.employeeId ?? e?.employee_id);
+        const prev = prevMap.get(empId);
+        let nextRank = null;
+        if (
+          e?.customRank !== null &&
+          e?.customRank !== undefined &&
+          String(e.customRank).trim() !== ''
+        ) {
+          const parsedRank = Number(e.customRank);
+          if (Number.isInteger(parsedRank) && parsedRank >= 1 && parsedRank <= 99) {
+            nextRank = parsedRank;
+          }
+        }
+        const nextStage = String(e?.stageLabel ?? '').trim().slice(0, 120);
+        const nextMsg = String(e?.message ?? '').trim().slice(0, 500);
+        const unchanged =
+          prev &&
+          prev.customRank === nextRank &&
+          prev.stageLabel === nextStage &&
+          prev.message === nextMsg;
+        return {
+          ...e,
+          updatedAt: unchanged ? prev.updatedAt : nowIso,
+        };
+      });
+
+    const saved = await saveCelebrationConfig(
+      {
+        enabled: body.enabled,
+        enableForTop5: body.enableForTop5,
+        defaultMessage: body.defaultMessage,
+        entries: filteredEntries,
+      },
+      req.user.id
+    );
+
+    await writeAudit(req, 'celebration_honors_updated', 'system_settings', 'celebration_honors', {
+      enabled: saved.enabled,
+      enableForTop5: saved.enableForTop5,
+      honoredCount: saved.entries.length,
+      honoredIds: saved.entries.map((e) => e.employeeId),
+    });
+
+    if (body.notifyNewHonorees === true) {
+      const newlyAdded = saved.entries.filter((e) => !prevSet.has(Number(e.employeeId)));
+      if (newlyAdded.length) {
+        const idsToNotify = newlyAdded.map((e) => Number(e.employeeId));
+        void notifyUsers(idsToNotify, {
+          type: 'achievement',
+          title: 'تهنئة وتكريم خاص من الإدارة',
+          body: 'تم إدراجك ضمن قائمة الموظفين المكرمين — سجل الدخول لاستعراض شاشة التهنئة الخاصة بك.',
+          link: '/home.html',
+        });
+      }
+    }
+
+    const enrichedEntries = saved.entries.map((e) => {
+      const emp = validEmpMap.get(Number(e.employeeId));
+      return {
+        ...e,
+        name: emp?.name || `موظف #${e.employeeId}`,
+        company: emp?.company || null,
+        shift: emp?.shift || null,
+        department: emp?.department || null,
+        status: emp?.status || null,
+      };
+    });
+
+    res.json({
+      ok: true,
+      config: { ...saved, entries: enrichedEntries },
+      message: 'تم حفظ قائمة المكرمين وإعدادات التهنئة بنجاح.',
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'تعذر حفظ إعدادات التهنئة.' });
+  }
+});
+
+router.get('/celebrations/preview/:employeeId', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const targetId = Number(req.params.employeeId);
+    if (!Number.isInteger(targetId) || targetId <= 0) {
+      return res.status(400).json({ error: 'رقم الموظف غير صالح.' });
+    }
+    const payload = await computeEmployeeCelebration(targetId, {
+      computeTop5ByStage,
+      previewMode: true,
+    });
+    res.json(payload);
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'تعذر معاينة شاشة التهنئة.' });
   }
 });
 

@@ -25,20 +25,14 @@ The API creates its own schema on the first request after a cold start:
 Postgres advisory lock, so concurrent serverless invocations can't race. There
 is no database step in the build.
 
-> The `database/` folder only holds `initial-data.json`: seed data for the
-> in-memory mock database used when `DATABASE_URL` is unset (loaded by
-> `backend/database/mock-db.js`).
-
-## Master Excel import
-
-`stage_daily` rows are inserted in PostgreSQL batches of 500 to avoid statement
-timeouts. Each stage's monthly target is read from the formula in `Master!AO`
-and stored in `employee_stage_targets` by employee, shift and payroll cycle.
+> Without `DATABASE_URL` the API falls back to an in-memory mock database
+> (`backend/database/mock-db.js`) seeded from `database/initial-data.json`.
+> This is for local development only.
 
 ## Routing
 
 The app's routes are literal `.html` filenames (`/home.html`, `/reports.html`, ...)
-because the app's redirects and active-nav check use them. `vercel.json` rewrites each one to `/index.html` so React Router can
+because the app links and redirects use them. `vercel.json` rewrites each one to `/index.html` so React Router can
 handle it, and rewrites `/api/*` to the function. `frontend/vite.config.ts`
 reproduces the same rewrites for `npm run dev`.
 
@@ -58,8 +52,9 @@ Set `VITE_API_TARGET` to point the dev proxy somewhere other than
 ## Roles
 
 One permission table is applied in three places and they must stay in sync:
-`frontend/src/components/layout/AppShell.tsx` (nav visibility), the `roles` of each route in `frontend/src/App.tsx`, and
-the role middleware in `backend/middleware/auth.js`.
+`frontend/src/components/layout/AppShell.tsx` (nav visibility),
+`frontend/src/components/layout/ProtectedRoute.tsx`, and the role middleware in
+`backend/middleware/auth.js`.
 
 | Page | Allowed roles |
 | --- | --- |
@@ -70,6 +65,6 @@ the role middleware in `backend/middleware/auth.js`.
 
 ## Styling
 
-Styling uses Tailwind CSS v4; global tokens live in `frontend/src/styles/index.css`.
+Tailwind v4 tokens live in `frontend/src/styles/index.css`.
 
 Do not commit `.env` files or a real `JWT_SECRET`.

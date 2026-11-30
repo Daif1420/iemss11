@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -146,34 +146,33 @@ export function HomePage() {
       ? effectivePublicConfig.displayAndFeatures.systemNoticeText.trim()
       : '';
 
-  const bannerElement =
+  const bannerSection =
     bannerUrl || noticeText ? (
-      <div className="border-b border-border bg-card/50 no-print">
-        <div className="mx-auto max-w-[1400px] px-4 sm:px-6 py-3 space-y-2.5">
-          {noticeText && (
-            <div className="flex items-center gap-2.5 rounded-lg border border-primary/25 bg-primary/5 px-3.5 py-2 text-xs font-semibold text-foreground">
-              <Bell className="h-4 w-4 text-primary shrink-0" />
-              <span>{noticeText}</span>
-            </div>
-          )}
-          {bannerUrl && (
-            <SeasonalBannerFrame
-              themeOverride={effectivePublicConfig?.displayAndFeatures?.seasonalTheme}
-              decorOverride={effectivePublicConfig?.displayAndFeatures?.seasonalDecorEnabled}
-            >
-              <img
-                src={bannerUrl}
-                alt="إعلان النظام"
-                className="w-full max-h-52 object-cover block"
-              />
-            </SeasonalBannerFrame>
-          )}
-        </div>
+      <div className="space-y-2.5 no-print">
+        {noticeText && (
+          <div className="flex items-center gap-2.5 rounded-lg border border-primary/25 bg-primary/5 px-3.5 py-2 text-xs font-semibold text-foreground">
+            <Bell className="h-4 w-4 text-primary shrink-0" />
+            <span>{noticeText}</span>
+          </div>
+        )}
+        {bannerUrl && (
+          <SeasonalBannerFrame
+            themeOverride={effectivePublicConfig?.displayAndFeatures?.seasonalTheme}
+            decorOverride={effectivePublicConfig?.displayAndFeatures?.seasonalDecorEnabled}
+          >
+            <img
+              src={bannerUrl}
+              alt="بانر الترحيب الرسمي"
+              referrerPolicy="no-referrer"
+              className="w-full max-h-52 object-cover block"
+            />
+          </SeasonalBannerFrame>
+        )}
       </div>
     ) : null;
 
   return (
-    <AppShell beforeContent={bannerElement}>
+    <AppShell>
       {isSupervisorUp ? (
         <ManagementHomeView
           isCreator={isCreator}
@@ -183,6 +182,7 @@ export function HomePage() {
           hrCompanies={user?.hrCompanies || user?.hr_companies || []}
           userName={user?.name}
           publicConfig={effectivePublicConfig}
+          bannerSection={bannerSection}
           navigate={navigate}
         />
       ) : (
@@ -191,6 +191,7 @@ export function HomePage() {
           userName={user?.name}
           isEmployee={isEmployee}
           publicConfig={effectivePublicConfig}
+          bannerSection={bannerSection}
         />
       )}
     </AppShell>
@@ -208,6 +209,7 @@ function ManagementHomeView({
   hrCompanies,
   userName,
   publicConfig,
+  bannerSection,
   navigate,
 }: {
   isCreator: boolean;
@@ -217,6 +219,7 @@ function ManagementHomeView({
   hrCompanies: string[];
   userName?: string;
   publicConfig: PublicSystemConfigPayload | null;
+  bannerSection?: ReactNode;
   navigate: ReturnType<typeof useNavigate>;
 }) {
   const [availableDates, setAvailableDates] = useState<string[]>([]);
@@ -592,6 +595,8 @@ function ManagementHomeView({
         </div>
       </div>
 
+      {bannerSection}
+
       {/* Global Command Search + Quick Workflow Shortcuts */}
       <div className="space-y-3 no-print">
         <GlobalSearchBar
@@ -661,6 +666,14 @@ function ManagementHomeView({
                 </Link>
               );
             })}
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent('iems:open-broadcast'))}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/5 px-2.5 py-1.5 text-xs font-bold text-primary transition-colors hover:bg-primary/15 cursor-pointer"
+          >
+            <Bell className="h-3.5 w-3.5" />
+            <span>إرسال إشعار جماعي</span>
+          </button>
         </div>
       </div>
 
@@ -1504,11 +1517,13 @@ function EmployeeSelfHomeView({
   userId,
   userName,
   publicConfig,
+  bannerSection,
 }: {
   userId?: number;
   userName?: string;
   isEmployee: boolean;
   publicConfig: PublicSystemConfigPayload | null;
+  bannerSection?: ReactNode;
 }) {
   const [availableDates, setAvailableDates] = useState<string[]>([]);
   const [stages, setStages] = useState<string[]>([]);
@@ -1658,6 +1673,8 @@ function EmployeeSelfHomeView({
           </Button>
         </div>
       </div>
+
+      {bannerSection}
 
       {/* Shared Upgraded Employee Performance Section (Hero first, followed cleanly by Useful Links) */}
       {loading && !data ? (

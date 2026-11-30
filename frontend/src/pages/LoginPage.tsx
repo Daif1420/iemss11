@@ -232,11 +232,21 @@ export function LoginPage() {
         {/* Centered Login Form Stack */}
         <div className="mx-auto w-full max-w-[385px] my-auto py-8">
           <div className="text-center mb-8">
-            <img
-              src={theme === 'dark' ? '/logo-dark.png' : '/logo.png'}
-              alt="Intercom"
-              className="h-8 w-auto mx-auto mb-5 object-contain"
-            />
+            <div className="mb-5 flex items-center justify-center gap-3.5 sm:gap-4">
+              <img
+                src={theme === 'dark' ? '/nbe-logo-dark.png' : '/nbe-logo.png'}
+                alt="البنك الأهلي المصري"
+                referrerPolicy="no-referrer"
+                className="h-8 sm:h-9 w-auto object-contain"
+              />
+              <span className="h-6 w-[1px] bg-slate-300 dark:bg-zinc-700" aria-hidden="true" />
+              <img
+                src={theme === 'dark' ? '/logo-dark.png' : '/logo.png'}
+                alt="Intercom"
+                referrerPolicy="no-referrer"
+                className="h-7 sm:h-8 w-auto object-contain"
+              />
+            </div>
             <h1 className="text-2xl sm:text-[28px] font-extrabold tracking-tight text-slate-900 dark:text-white">
               تسجيل الدخول
             </h1>
@@ -377,18 +387,18 @@ export function LoginPage() {
       {/* Left Column in RTL: Architectural Corporate Backdrop + Showcase Card */}
       <div className="hidden lg:block relative overflow-hidden bg-gradient-to-br from-slate-100 via-slate-200 to-slate-300 dark:from-slate-900 dark:via-[#061830] dark:to-zinc-950">
         <img
-          src="/login-bg.jpg?v=2"
-          alt="المقر المؤسسي لمنصة IEMS"
+          src="/login-bg.jpg?v=9"
+          alt="المقر المؤسسي لمنصة IEMS - البنك الأهلي المصري و Intercom"
           referrerPolicy="no-referrer"
           onError={(e) => {
             e.currentTarget.style.display = 'none';
           }}
-          className="absolute inset-0 h-full w-full object-cover"
+          className="absolute inset-0 h-full w-full object-cover object-[center_22%]"
         />
-        <div className="absolute inset-0 bg-gradient-to-t from-slate-900/55 via-slate-900/20 to-transparent dark:from-black/90 dark:via-black/35 dark:to-black/20" />
+        <div className="absolute inset-0 bg-gradient-to-t from-slate-900/55 via-slate-900/15 to-transparent dark:from-black/85 dark:via-black/25 dark:to-black/15" />
 
         {/* Bottom Floating Card: IEMS Enterprise Overview */}
-        <div className="absolute bottom-8 inset-x-8 z-10 mx-auto max-w-[490px] rounded-2xl border border-slate-200/90 dark:border-white/15 bg-white/95 dark:bg-[#0A0B0F]/90 backdrop-blur-md p-6 text-slate-900 dark:text-white shadow-2xl">
+        <div className="absolute bottom-6 inset-x-6 z-10 mx-auto max-w-[490px] rounded-2xl border border-slate-200/90 dark:border-white/15 bg-white/95 dark:bg-[#0A0B0F]/90 backdrop-blur-md p-5 text-slate-900 dark:text-white shadow-2xl">
           <div className="flex items-center justify-between gap-3">
             <span className="text-xs font-bold text-[#065BAB] dark:text-blue-400">
               منصة إدارة الموارد والأداء · IEMS

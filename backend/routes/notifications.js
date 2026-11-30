@@ -1,9 +1,30 @@
 const express = require('express');
 const webpush = require('web-push');
 const db = require('../database/init');
-const { requireAuth } = require('../middleware/auth');
+const {
+  requireAuth,
+  requireSupervisor,
+  isAdmin,
+  isHrManager,
+  getSupervisorShifts,
+  getHrCompanies,
+  normalizeCompanyToken,
+  companyMatchesList,
+} = require('../middleware/auth');
 
 const router = express.Router();
+
+const ALLOWED_BROADCAST_TYPES = new Set(['announcement', 'alert', 'reminder', 'achievement']);
+const ALLOWED_NOTIFICATION_LINKS = new Set([
+  '/home.html',
+  '/requests.html',
+  '/employee.html',
+  '/employees-current.html',
+  '/employees-left.html',
+  '/admin-employees.html',
+  '/reports.html',
+  '/admin-import.html',
+]);
 
 // Express 4/5 safe async wrapper
 ['get', 'post', 'delete'].forEach((m) => {
@@ -82,6 +103,109 @@ function validatePushEndpoint(raw) {
   } catch {
     return null;
   }
+}
+
+function sanitizeNotificationLink(rawLink, fallback = '/home.html') {
+  const link = String(rawLink || '').trim();
+  if (!link) return fallback;
+  return ALLOWED_NOTIFICATION_LINKS.has(link) ? link : null;
+}
+
+async function resolveBroadcastRecipients(req, { targetType, company, shift, employeeId }) {
+  const adminRole = isAdmin(req);
+  const hrRole = isHrManager(req);
+  const hrCompanies = getHrCompanies(req) || [];
+  const supShifts = getSupervisorShifts(req) || [];
+  const actorId = Number(req.user.id);
+  const mode = String(targetType || 'employees').trim();
+
+  if (hrRole && !hrCompanies.length) {
+    return { error: 'لا توجد شركات مسندة إلى حسابك.', status: 403 };
+  }
+  if (!adminRole && !hrRole && !supShifts.length) {
+    return { error: 'لا توجد شيفتات مسندة إلى حسابك.', status: 403 };
+  }
+
+  const allowedModes = adminRole
+    ? ['all_active', 'employees', 'supervisors_admins', 'company', 'shift', 'employee']
+    : ['employees', 'shift', 'employee'];
+  if (!allowedModes.includes(mode)) {
+    return { error: 'نطاق المستلمين المختار غير متاح لصلاحيتك.', status: 403 };
+  }
+
+  const activeUsers = await db
+    .prepare(
+      "SELECT id, name, role, company, shift, status FROM employees WHERE COALESCE(status, 'active') = 'active'"
+    )
+    .all();
+
+  if (mode === 'employee') {
+    const empId = Number(employeeId);
+    if (!Number.isInteger(empId) || empId <= 0) {
+      return { error: 'اختر موظفاً صحيحاً لإرسال الإشعار.', status: 400 };
+    }
+    const target = activeUsers.find((u) => Number(u.id) === empId);
+    if (!target) {
+      return { error: 'الموظف غير موجود أو غير نشط.', status: 404 };
+    }
+    if (hrRole) {
+      if (target.role !== 'employee' || !companyMatchesList(target.company, hrCompanies)) {
+        return { error: 'يمكنك إرسال الإشعار لموظفي الشركات المسندة إليك فقط.', status: 403 };
+      }
+    } else if (!adminRole) {
+      const targetShift = String(target.shift || '').trim().toUpperCase();
+      if (target.role !== 'employee' || !supShifts.includes(targetShift)) {
+        return { error: 'يمكنك إرسال الإشعار لموظفي الشيفتات المسندة إليك فقط.', status: 403 };
+      }
+    }
+    return { recipientIds: [Number(target.id)], mode };
+  }
+
+  let pool = activeUsers;
+
+  if (mode === 'all_active') {
+    return {
+      recipientIds: pool.map((u) => Number(u.id)).filter((id) => id !== actorId),
+      mode,
+    };
+  }
+
+  if (mode === 'supervisors_admins') {
+    return {
+      recipientIds: pool
+        .filter((u) => u.role !== 'employee' && Number(u.id) !== actorId)
+        .map((u) => Number(u.id)),
+      mode,
+    };
+  }
+
+  // Remaining modes target employees only, strictly enforcing HR & Supervisor scopes
+  pool = pool.filter((u) => u.role === 'employee');
+
+  if (hrRole) {
+    pool = pool.filter((u) => companyMatchesList(u.company, hrCompanies));
+  } else if (!adminRole) {
+    pool = pool.filter((u) => supShifts.includes(String(u.shift || '').trim().toUpperCase()));
+  }
+
+  if (mode === 'company') {
+    const normComp = normalizeCompanyToken(company);
+    if (!normComp) {
+      return { error: 'اختر الشركة المستهدفة.', status: 400 };
+    }
+    pool = pool.filter((u) => normalizeCompanyToken(u.company) === normComp);
+  } else if (mode === 'shift') {
+    const normShift = String(shift || '').trim().toUpperCase();
+    if (!normShift) {
+      return { error: 'اختر الشيفت المستهدف.', status: 400 };
+    }
+    if (!adminRole && !hrRole && !supShifts.includes(normShift)) {
+      return { error: 'الشيفت المختار خارج نطاق صلاحيتك.', status: 403 };
+    }
+    pool = pool.filter((u) => String(u.shift || '').trim().toUpperCase() === normShift);
+  }
+
+  return { recipientIds: pool.map((u) => Number(u.id)), mode };
 }
 
 async function sendPushToUsers(userIds, { type = 'general', title, body = '', link = '/home.html' }) {
@@ -195,6 +319,85 @@ router.get('/', requireAuth, async (req, res) => {
   res.json({ items, unread: row ? row.c : 0 });
 });
 
+router.post('/broadcast/preview', requireAuth, requireSupervisor, async (req, res) => {
+  const resolved = await resolveBroadcastRecipients(req, req.body || {});
+  if (resolved.error) {
+    return res.status(resolved.status || 400).json({ error: resolved.error });
+  }
+  res.json({ ok: true, count: resolved.recipientIds.length });
+});
+
+router.post('/broadcast', requireAuth, requireSupervisor, async (req, res) => {
+  const { type, title, body, link, targetType, company, shift, employeeId } = req.body || {};
+
+  const cleanType = ALLOWED_BROADCAST_TYPES.has(String(type || '').trim())
+    ? String(type).trim()
+    : 'announcement';
+  const cleanTitle = String(title || '').replace(/\s+/g, ' ').trim();
+  const cleanBody = String(body || '').trim();
+  const safeLink = sanitizeNotificationLink(link, '/home.html');
+
+  if (cleanTitle.length < 2 || cleanTitle.length > 120) {
+    return res.status(400).json({ error: 'عنوان الإشعار يجب أن يكون بين حرفين و120 حرفاً.' });
+  }
+  if (cleanBody.length > 600) {
+    return res.status(400).json({ error: 'نص الإشعار يجب ألا يتجاوز 600 حرف.' });
+  }
+  if (!safeLink) {
+    return res.status(400).json({ error: 'الرابط المحدد داخل الإشعار غير مسموح به.' });
+  }
+
+  const resolved = await resolveBroadcastRecipients(req, { targetType, company, shift, employeeId });
+  if (resolved.error) {
+    return res.status(resolved.status || 400).json({ error: resolved.error });
+  }
+  if (!resolved.recipientIds.length) {
+    return res.status(400).json({ error: 'لا يوجد مستخدمون نشطون مطابقون للنطاق المختار.' });
+  }
+
+  const bodyText = cleanBody ? `${cleanBody} — (${req.user.name})` : `مرسل من: ${req.user.name}`;
+  const count = await notifyUsers(resolved.recipientIds, {
+    type: cleanType,
+    title: cleanTitle,
+    body: bodyText,
+    link: safeLink,
+  });
+
+  try {
+    await db
+      .prepare(
+        `INSERT INTO audit_logs
+         (actor_id, actor_name, action, entity_type, entity_id, details_json, ip)
+         VALUES (?, ?, ?, ?, ?, ?::jsonb, ?)`
+      )
+      .run(
+        Number(req.user.id) || null,
+        req.user.name || null,
+        'broadcast_notification',
+        'notification',
+        resolved.mode,
+        JSON.stringify({
+          type: cleanType,
+          title: cleanTitle,
+          targetType: resolved.mode,
+          company: company || null,
+          shift: shift || null,
+          employeeId: employeeId || null,
+          recipientsCount: count,
+        }),
+        req.ip || null
+      );
+  } catch (err) {
+    console.warn('Broadcast audit log warning:', err?.message);
+  }
+
+  res.json({
+    ok: true,
+    recipientsCount: count,
+    message: `تم إرسال الإشعار بنجاح إلى ${count} مستخدم.`,
+  });
+});
+
 router.get('/push/config', requireAuth, async (req, res) => {
   const uid = Number(req.user.id);
   const vapid = await getVapidConfig();
@@ -260,8 +463,8 @@ router.post('/push/test', requireAuth, async (req, res) => {
   const result = await sendPushToUsers([uid], {
     type: 'test',
     title: 'تم تفعيل إشعارات IEMS بنجاح',
-    body: 'ستصلك إشعارات الطلبات والتنبيهات فورياً حتى عند إغلاق التطبيق.',
-    link: '/requests.html',
+    body: 'ستصلك إشعارات الطلبات والحضور والتنبيهات فورياً حتى عند إغلاق التطبيق.',
+    link: '/home.html',
   });
   res.json({ ok: true, ...result });
 });

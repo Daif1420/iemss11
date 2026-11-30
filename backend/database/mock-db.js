@@ -569,8 +569,9 @@ async function query(rawSql, params = []) {
         if (sd.entry_date < rec.first_absence) rec.first_absence = sd.entry_date;
         if (sd.entry_date > rec.last_absence) rec.last_absence = sd.entry_date;
       }
+      const threshold = Number(params[params.length - 1]) || 3;
       const rows = [...map.values()]
-        .filter((r) => r.unauthorized_days >= 3)
+        .filter((r) => r.unauthorized_days >= threshold)
         .sort((a, b) => b.unauthorized_days - a.unauthorized_days || String(a.name).localeCompare(String(b.name), 'ar'));
       return { rows, rowCount: rows.length };
     }

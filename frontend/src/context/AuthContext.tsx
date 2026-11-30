@@ -15,6 +15,7 @@ interface AuthContextValue {
   isAdminOrHr: boolean;
   isSupervisorUp: boolean;
   isEmployee: boolean;
+  loginEpoch: number;
   loginSession: (token: string, user: AuthUser) => void;
   updateUserProfile: (patch: Partial<AuthUser>) => void;
   refreshPublicConfig: () => Promise<void>;
@@ -47,6 +48,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(() => authStorage.getUser());
   const [authLoading, setAuthLoading] = useState<boolean>(() => !authStorage.getUser());
   const [publicConfig, setPublicConfig] = useState<PublicSystemConfigPayload | null>(null);
+  const [loginEpoch, setLoginEpoch] = useState<number>(0);
 
   const refreshPublicConfig = useCallback(async () => {
     try {
@@ -145,6 +147,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setToken(nextToken);
       setUser(nextUser);
       setAuthLoading(false);
+      setLoginEpoch((n) => n + 1);
       refreshPublicConfig();
     },
     [refreshPublicConfig]
@@ -180,6 +183,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         isAdminOrHr,
         isSupervisorUp,
         isEmployee,
+        loginEpoch,
         loginSession,
         updateUserProfile,
         refreshPublicConfig,

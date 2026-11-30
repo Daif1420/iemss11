@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  Download,
   FolderUp,
   ImageIcon,
   Palette,
@@ -51,6 +52,7 @@ export function ThemesPage() {
   const [pendingFilename, setPendingFilename] = useState<string>('banner');
   const [bannerLoading, setBannerLoading] = useState(true);
   const [savingBanner, setSavingBanner] = useState(false);
+  const [notifyOnBanner, setNotifyOnBanner] = useState(true);
   const [deletingBanner, setDeletingBanner] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
 
@@ -151,7 +153,11 @@ export function ThemesPage() {
     try {
       const res = await api<{ ok: boolean; message?: string }>('/api/admin/banner', {
         method: 'PUT',
-        body: JSON.stringify({ data: pendingDataUrl, filename: pendingFilename }),
+        body: JSON.stringify({
+          data: pendingDataUrl,
+          filename: pendingFilename,
+          notifyUsers: notifyOnBanner,
+        }),
       });
       toast.success(res.message || 'تم تحديث صورة البانر.');
       setPendingDataUrl(null);
@@ -161,6 +167,23 @@ export function ThemesPage() {
       toast.error(err instanceof ApiError ? err.message : 'تعذر حفظ صورة البانر');
     } finally {
       setSavingBanner(false);
+    }
+  };
+
+  const handleLoadOfficialBanner = async () => {
+    try {
+      const resp = await fetch('/welcome-banner.jpg', { cache: 'no-store' });
+      if (!resp.ok) throw new Error('تعذر تحميل بانر الترحيب الرسمي');
+      const blob = await resp.blob();
+      const reader = new FileReader();
+      reader.onload = () => {
+        setPendingDataUrl(String(reader.result || ''));
+        setPendingFilename('nbe-intercom-welcome-banner.jpg');
+        toast.info('تم تجهيز بانر الترحيب الرسمي للمعاينة — اضغط حفظ البانر لتفعيله للجميع.');
+      };
+      reader.readAsDataURL(blob);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'تعذر تحميل بانر الترحيب');
     }
   };
 
@@ -325,8 +348,26 @@ export function ThemesPage() {
               )}
             </SeasonalBannerFrame>
 
+            <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-secondary/25 px-4 py-2.5 cursor-pointer">
+              <div className="space-y-0.5">
+                <div className="text-xs font-bold text-foreground">
+                  إرسال إشعار تنبيهي للمستخدمين عند حفظ البانر
+                </div>
+                <div className="text-[11px] text-muted-foreground">
+                  يصل إشعار فوري للجميع بوجود إعلان جديد في الصفحة الرئيسية
+                </div>
+              </div>
+              <Checkbox
+                checked={notifyOnBanner}
+                onCheckedChange={(checked: boolean | 'indeterminate') =>
+                  setNotifyOnBanner(checked === true)
+                }
+                aria-label="إرسال إشعار للمستخدمين عند حفظ البانر"
+              />
+            </label>
+
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -342,6 +383,22 @@ export function ThemesPage() {
                   <FolderUp className="h-4 w-4" />
                   <span>اختيار صورة جديدة</span>
                 </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleLoadOfficialBanner}
+                >
+                  <Sparkles className="h-4 w-4 text-amber-500" />
+                  <span>بانر البنك الأهلي × انتركم</span>
+                </Button>
+                <a
+                  href="/welcome-banner.jpg"
+                  download="nbe-intercom-welcome-banner.jpg"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-input bg-background px-3 h-9 text-xs font-medium text-foreground shadow-xs hover:bg-accent hover:text-accent-foreground transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Download className="h-4 w-4" />
+                  <span>تنزيل البانر</span>
+                </a>
                 <Button
                   type="button"
                   disabled={!pendingDataUrl || savingBanner}

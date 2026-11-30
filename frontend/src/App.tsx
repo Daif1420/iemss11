@@ -4,6 +4,7 @@ import { AuthProvider } from '@/context/AuthContext';
 import { ThemeProvider } from '@/context/ThemeContext';
 import { ProtectedRoute } from '@/components/layout/ProtectedRoute';
 import { OfflineIndicator } from '@/components/shared/OfflineIndicator';
+import { Top5CelebrationOverlay } from '@/components/shared/Top5CelebrationOverlay';
 import { AuditLogsPage } from '@/pages/AuditLogsPage';
 import { EmployeeDetailPage } from '@/pages/EmployeeDetailPage';
 import { EmployeesPage } from '@/pages/EmployeesPage';
@@ -23,6 +24,7 @@ export function App() {
         <AuthProvider>
           <Toaster dir="rtl" position="top-left" richColors closeButton />
           <OfflineIndicator />
+          <Top5CelebrationOverlay />
           <Routes>
             <Route path="/" element={<LoginPage />} />
             <Route path="/index.html" element={<LoginPage />} />

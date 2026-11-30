@@ -41,7 +41,7 @@ import type {
   SystemSettingsConfig,
 } from '@/types/iems';
 import { AppShell } from '@/components/layout/AppShell';
-import { REQUEST_CATALOG } from '@/components/requests/requestCatalog';
+import { REQUEST_CATALOG, REQUEST_CATEGORIES } from '@/components/requests/requestCatalog';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -252,6 +252,9 @@ export function SystemSettingsPage() {
   const [supervisorAllowedTypes, setSupervisorAllowedTypes] = useState<RequestTypeKey[]>(() =>
     REQUEST_CATALOG.map((c) => c.key)
   );
+  const [enabledRequestTypes, setEnabledRequestTypes] = useState<RequestTypeKey[]>(() =>
+    REQUEST_CATALOG.map((c) => c.key)
+  );
   const [allowEmployeeCancellation, setAllowEmployeeCancellation] = useState(true);
   const [allowReopenDecision, setAllowReopenDecision] = useState(true);
   const [preventDuplicatePending, setPreventDuplicatePending] = useState(false);
@@ -286,6 +289,11 @@ export function SystemSettingsPage() {
       setSupervisorAllowedTypes(
         Array.isArray(metaRes.permissions.supervisorAllowedTypes)
           ? metaRes.permissions.supervisorAllowedTypes
+          : REQUEST_CATALOG.map((c) => c.key)
+      );
+      setEnabledRequestTypes(
+        Array.isArray(metaRes.permissions.enabledRequestTypes)
+          ? metaRes.permissions.enabledRequestTypes
           : REQUEST_CATALOG.map((c) => c.key)
       );
       setAllowEmployeeCancellation(metaRes.permissions.allowEmployeeCancellation);
@@ -408,6 +416,7 @@ export function SystemSettingsPage() {
           body: JSON.stringify({
             allowSupervisorDecision,
             supervisorAllowedTypes,
+            enabledRequestTypes,
             requireDecisionReason: false,
             allowEmployeeCancellation,
             allowReopenDecision,
@@ -1368,6 +1377,112 @@ export function SystemSettingsPage() {
 
                   <Card>
                     <CardHeader className="pb-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <CardTitle className="text-sm font-extrabold">
+                            التحكم في الطلبات الظاهرة للموظفين
+                          </CardTitle>
+                          <CardDescription className="text-xs mt-0.5">
+                            اختر أنواع الطلبات التي تظهر في بوابة الطلبات؛ الأنواع غير المفعّلة تختفي فوراً ولا يمكن التقديم عليها مع بقاء السجلات السابقة كما هي.
+                          </CardDescription>
+                        </div>
+                        <span className="text-xs font-extrabold text-primary tabular-nums">
+                          {enabledRequestTypes.length} / {REQUEST_CATALOG.length} ظاهر
+                        </span>
+                      </div>
+                    </CardHeader>
+                    <CardContent className="space-y-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                        <span className="text-[11px] text-muted-foreground">
+                          حدّد الخدمات المسموح بعرضها:
+                        </span>
+                        <div className="flex items-center gap-2 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => setEnabledRequestTypes(REQUEST_CATALOG.map((c) => c.key))}
+                            className="font-bold text-primary hover:underline cursor-pointer"
+                          >
+                            إظهار الكل
+                          </button>
+                          <span className="text-muted-foreground">·</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEnabledRequestTypes([
+                                'exam_leave',
+                                'special_leave',
+                                'sick_leave',
+                                'extra_working_days',
+                              ])
+                            }
+                            className="font-bold text-primary hover:underline cursor-pointer"
+                          >
+                            الإجازات فقط
+                          </button>
+                          <span className="text-muted-foreground">·</span>
+                          <button
+                            type="button"
+                            onClick={() => setEnabledRequestTypes([])}
+                            className="font-bold text-destructive hover:underline cursor-pointer"
+                          >
+                            إخفاء الكل
+                          </button>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {REQUEST_CATALOG.map((item) => {
+                          const visible = enabledRequestTypes.includes(item.key);
+                          return (
+                            <label
+                              key={item.key}
+                              className={cn(
+                                'flex items-center justify-between gap-2 rounded-lg border px-3 py-2 cursor-pointer transition-colors',
+                                visible
+                                  ? 'border-primary/35 bg-primary/[0.03]'
+                                  : 'border-border/70 bg-secondary/25 opacity-75'
+                              )}
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={visible}
+                                  onChange={(e) =>
+                                    setEnabledRequestTypes((prev) =>
+                                      e.target.checked
+                                        ? prev.includes(item.key)
+                                          ? prev
+                                          : [...prev, item.key]
+                                        : prev.filter((k) => k !== item.key)
+                                    )
+                                  }
+                                  className="h-3.5 w-3.5 accent-primary shrink-0"
+                                />
+                                <div className="min-w-0">
+                                  <div className="text-[11px] font-bold text-foreground truncate">
+                                    {item.arabicTitle}
+                                  </div>
+                                  <div className="text-[10px] text-muted-foreground truncate">
+                                    {REQUEST_CATEGORIES.find((c) => c.key === item.category)?.title}
+                                  </div>
+                                </div>
+                              </div>
+                              <span
+                                className={cn(
+                                  'text-[10px] font-bold shrink-0',
+                                  visible ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'
+                                )}
+                              >
+                                {visible ? 'ظاهر' : 'مخفي'}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </CardContent>
+                  </Card>
+
+                  <Card>
+                    <CardHeader className="pb-3">
                       <CardTitle className="text-sm font-extrabold">
                         صلاحيات المراجعة وسير عمل الطلبات
                       </CardTitle>
@@ -1752,7 +1867,27 @@ export function SystemSettingsPage() {
                         />
                       </div>
 
-                      <div className="flex justify-end pt-2 border-t border-border">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() => {
+                            window.dispatchEvent(
+                              new CustomEvent('iems:open-broadcast', {
+                                detail: {
+                                  type: 'announcement',
+                                  title: 'إعلان إداري هام',
+                                  body: config.displayAndFeatures.systemNoticeText.trim(),
+                                  link: '/home.html',
+                                },
+                              })
+                            );
+                          }}
+                          className="font-bold"
+                        >
+                          <Bell className="h-4 w-4 text-primary" />
+                          <span>إرسال إشعار فوري (PWA) للمستخدمين</span>
+                        </Button>
                         <Button type="submit" disabled={saving} className="font-bold">
                           <Save className="h-4 w-4" />
                           <span>{saving ? 'جاري الحفظ...' : 'حفظ إعدادات العرض والصلاحيات'}</span>

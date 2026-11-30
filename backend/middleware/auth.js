@@ -225,6 +225,7 @@ function requireSupervisor(req, res, next) {
   next();
 }
 
+function requireAdminOrSupervisor(req, res, next) { return requireSupervisor(req, res, next); }
 
 function requireUploader(req, res, next) {
   if (!requireJwtSecret(res)) return;
@@ -235,7 +236,7 @@ function requireUploader(req, res, next) {
 }
 
 module.exports = {
-  requireAuth, requireAdmin, requireAdminOrHr, requireSupervisor,
+  requireAuth, requireAdmin, requireAdminOrHr, requireSupervisor, requireAdminOrSupervisor,
   requireUploader, requireSystemCreator, isCreator, isHrManager, isAdmin, isAdminOrHr, isSupervisor,
   getSupervisorShifts, normalizeShiftsList,
   normalizeCompanyToken, normalizeCompaniesList, getHrCompanies, companyMatchesList, companyCanonSql, addHrCompanySql,
